@@ -134,6 +134,8 @@ const ENEMY_KINDS: Record<EnemyKind, EnemyStats> = {
 const HOSTAGE_SIZE = 26;
 const HOSTAGE_COLOR = 0x4ade80;
 const HOSTAGE_RESCUED_COLOR = 0xa3e635;
+const HOSTAGE_HEAD_COLOR = 0xbbf7d0;
+const HOSTAGE_RESCUED_HEAD_COLOR = 0xd9f99d;
 const HOSTAGE_FOLLOW_SPEED = 340;
 const HOSTAGE_FOLLOW_DISTANCE = 70;
 const HOSTAGE_SPACING = 38;
@@ -220,6 +222,7 @@ interface Hostage {
   sprite: Phaser.GameObjects.Arc;
   rescued: boolean;
   hp: number;
+  visual: Phaser.GameObjects.Container;
 }
 
 interface Medkit {
@@ -251,6 +254,7 @@ interface ShopWeaponButton {
 export class GameScene extends Phaser.Scene {
   private player!: Phaser.GameObjects.Rectangle;
   private playerBody!: Phaser.Physics.Arcade.Body;
+  private playerVisual!: Phaser.GameObjects.Container;
 
   private walls!: Phaser.Physics.Arcade.StaticGroup;
   private enemyGroup!: Phaser.Physics.Arcade.Group;
@@ -272,6 +276,7 @@ export class GameScene extends Phaser.Scene {
   private shopKeys: Phaser.Input.Keyboard.Key[] = [];
 
   private hudText!: Phaser.GameObjects.Text;
+  private hudPanel!: Phaser.GameObjects.Rectangle;
   private pickupHint!: Phaser.GameObjects.Text;
   private phaseBanner!: Phaser.GameObjects.Text;
   private toastText!: Phaser.GameObjects.Text;
@@ -545,6 +550,10 @@ export class GameScene extends Phaser.Scene {
     this.playerBody.setCollideWorldBounds(true);
     this.physics.add.collider(this.player, this.walls);
 
+    // Физическое тело невидимо: рисуем оперативника из простых фигур.
+    this.player.setVisible(false);
+    this.playerVisual = this.createOperativeVisual(spawn.x, spawn.y);
+
     // Враги: прямоугольники с динамическим телом и маршрутом патруля
     this.enemyGroup = this.physics.add.group();
     for (const patrol of this.generated.enemyPatrols) {
@@ -556,12 +565,20 @@ export class GameScene extends Phaser.Scene {
     this.physics.add.collider(this.enemyGroup, this.walls);
     this.physics.add.collider(this.player, this.enemyGroup);
 
-    // Заложники: круги с динамическим телом
+    // Заложники: невидимое тело + фигурка человечка
     this.hostageGroup = this.physics.add.group();
     for (const spawn of this.generated.hostageSpawns) {
-      const sprite = this.add.circle(spawn.x, spawn.y, HOSTAGE_SIZE, HOSTAGE_COLOR);
+      const sprite = this.add
+        .circle(spawn.x, spawn.y, HOSTAGE_SIZE, HOSTAGE_COLOR)
+        .setVisible(false);
       this.hostageGroup.add(sprite);
-      this.hostages.push({ sprite, rescued: false, hp: this.contract.hostageHp });
+      const visual = this.createHostageVisual(spawn.x, spawn.y);
+      this.hostages.push({
+        sprite,
+        rescued: false,
+        hp: this.contract.hostageHp,
+        visual,
+      });
     }
     this.physics.add.collider(this.hostageGroup, this.walls);
     this.physics.add.collider(this.hostageGroup, this.enemyGroup);
@@ -655,12 +672,19 @@ export class GameScene extends Phaser.Scene {
     // Прицел: линия от игрока в направлении стрельбы
     this.aimLine = this.add.line(0, 0, 0, 0, AIM_LENGTH, 0, AIM_COLOR, 0.55).setOrigin(0, 0);
 
-    // HUD (закреплён на экране)
+    // HUD: компактная панель вместо простыни текста
+    this.hudPanel = this.add
+      .rectangle(16, 12, 360, 84, 0x0b1220, 0.5)
+      .setOrigin(0)
+      .setStrokeStyle(1, 0x334155, 0.6)
+      .setScrollFactor(0)
+      .setDepth(9);
     this.hudText = this.add
-      .text(16, 12, '', {
+      .text(30, 22, '', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '18px',
+        fontSize: '15px',
         color: '#ffffff',
+        lineSpacing: 6,
       })
       .setScrollFactor(0)
       .setDepth(10);
@@ -680,7 +704,7 @@ export class GameScene extends Phaser.Scene {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '40px',
         color: '#f87171',
-        backgroundColor: '#111827cc',
+        backgroundColor: '#111827',
         padding: { x: 16, y: 8 },
       })
       .setOrigin(0.5)
@@ -694,15 +718,14 @@ export class GameScene extends Phaser.Scene {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '18px',
         color: '#ffffff',
-        backgroundColor: '#111827cc',
+        backgroundColor: '#111827',
         padding: { x: 12, y: 6 },
         align: 'center',
         wordWrap: { width: 700 },
       })
       .setOrigin(0.5)
       .setScrollFactor(0)
-      .setDepth(16)
-      .setVisible(false);
+      .setDepth(16);
 
     // Указатель на цель (заложник или зона эвакуации) у края экрана
     this.goalPointer = this.add
@@ -728,11 +751,47 @@ export class GameScene extends Phaser.Scene {
     this.createPauseOverlay();
     if (this.isTouch) this.createTouchControls();
     this.hudText.setVisible(!this.shopOpen);
+    this.hudPanel.setVisible(!this.shopOpen);
     if (!this.shopOpen) {
       this.shopContainer.setVisible(false);
       this.beginMission();
     }
     this.updateHud();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Визуал: простые фигуры вместо голых квадратов
+  // ---------------------------------------------------------------------------
+
+  /** Оперативник: корпус, бронежилет, голова и ствол в сторону прицела. */
+  private createOperativeVisual(x: number, y: number): Phaser.GameObjects.Container {
+    const container = this.add.container(x, y).setDepth(6);
+    const shadow = this.add.ellipse(0, 7, 28, 12, 0x000000, 0.35);
+    const body = this.add.rectangle(0, 0, 20, 22, PLAYER_COLOR).setStrokeStyle(2, 0x0ea5e9);
+    const vest = this.add.rectangle(0, 3, 14, 10, 0x0f172a, 0.9);
+    const head = this.add.circle(0, -12, 7, 0x7dd3fc).setStrokeStyle(1, 0x0284c7);
+    const gun = this.add.rectangle(13, 0, 16, 4, 0x0f172a).setOrigin(0, 0.5);
+    container.add([shadow, body, vest, head, gun]);
+    return container;
+  }
+
+  /** Заложник: тело и голова, чтобы его было видно как человека. */
+  private createHostageVisual(x: number, y: number): Phaser.GameObjects.Container {
+    const container = this.add.container(x, y).setDepth(5);
+    const shadow = this.add.ellipse(0, 6, 22, 10, 0x000000, 0.3);
+    const body = this.add.rectangle(0, 0, 18, 20, HOSTAGE_COLOR).setStrokeStyle(2, 0x166534);
+    const head = this.add.circle(0, -11, 6, HOSTAGE_HEAD_COLOR).setStrokeStyle(1, 0x166534);
+    container.add([shadow, body, head]);
+    container.setData('body', body);
+    container.setData('head', head);
+    return container;
+  }
+
+  private paintHostage(hostage: Hostage, bodyColor: number, headColor: number): void {
+    const body = hostage.visual.getData('body') as Phaser.GameObjects.Rectangle | undefined;
+    const head = hostage.visual.getData('head') as Phaser.GameObjects.Arc | undefined;
+    body?.setFillStyle(bodyColor);
+    head?.setFillStyle(headColor);
   }
 
   update(time: number, delta: number): void {
@@ -1154,6 +1213,7 @@ export class GameScene extends Phaser.Scene {
     this.trail = [{ x: this.player.x, y: this.player.y }];
     this.goalPointer.setVisible(false);
     this.hudText.setVisible(true);
+    this.hudPanel.setVisible(true);
     this.stats.runs += 1;
     this.writeStats();
 
@@ -1178,6 +1238,16 @@ export class GameScene extends Phaser.Scene {
     this.writeString(LAST_RESULT_KEY, 'none');
 
     this.showToast(`${this.contract.name}: ${this.contract.objective}`);
+
+    // Через пару секунд — короткая подсказка, чтобы было понятно, как стрелять.
+    this.time.delayedCall(1800, () => {
+      if (this.gameOver || this.shopOpen) return;
+      this.showToast(
+        this.isTouch
+          ? 'Стик — идти · ОГОНЬ — стрелять'
+          : 'ПРОБЕЛ или клик — огонь · E — забрать заложника',
+      );
+    });
   }
 
   /** Учитывает время недоигранной миссии в метриках. */
@@ -1743,8 +1813,11 @@ export class GameScene extends Phaser.Scene {
       this.playerBody.setVelocity(0, 0);
     }
 
-    // Выстрел: пробел или удержание сенсорной кнопки, пули летят по прицелу
-    const firePressed = Phaser.Input.Keyboard.JustDown(this.fireKey) || this.touchFire;
+    // Выстрел: пробел, сенсорная кнопка или клик мышью по полю
+    const firePressed =
+      Phaser.Input.Keyboard.JustDown(this.fireKey) ||
+      this.touchFire ||
+      (!this.isTouch && this.input.activePointer.isDown);
     if (firePressed && time - this.lastPlayerShot >= this.playerFireCooldownMs()) {
       this.shoot();
       this.lastPlayerShot = time;
@@ -1865,6 +1938,9 @@ export class GameScene extends Phaser.Scene {
       autoTarget ? AIM_LOCK_COLOR : AIM_COLOR,
       autoTarget ? 0.9 : 0.55,
     );
+
+    this.playerVisual.setPosition(this.player.x, this.player.y);
+    this.playerVisual.setRotation(this.aimAngle);
   }
 
   private findAutoAimTarget(): Phaser.GameObjects.Rectangle | null {
@@ -1934,7 +2010,13 @@ export class GameScene extends Phaser.Scene {
   ): void {
     const base = forcedKind ? ENEMY_KINDS[forcedKind] : this.pickEnemyStats();
     const stats = this.scaleEnemyStats(base);
-    const enemy = this.add.rectangle(patrol.sx, patrol.sy, stats.size, stats.size, stats.color);
+    const enemy = this.add
+      .rectangle(patrol.sx, patrol.sy, stats.size, stats.size, stats.color)
+      .setStrokeStyle(2, 0x0b1220, 0.9);
+    const eye = this.add
+      .circle(patrol.sx, patrol.sy, Math.max(3, stats.size * 0.16), 0x0b1220, 0.95)
+      .setDepth(2);
+    enemy.setData('eye', eye);
     enemy.setData('route', patrol);
     enemy.setData('target', { x: patrol.ex, y: patrol.ey });
     enemy.setData('lastShot', 0);
@@ -1976,7 +2058,13 @@ export class GameScene extends Phaser.Scene {
 
   private createBoss(spawn: { x: number; y: number }): void {
     const stats = this.scaleEnemyStats(ENEMY_KINDS.boss);
-    const enemy = this.add.rectangle(spawn.x, spawn.y, stats.size, stats.size, stats.color);
+    const enemy = this.add
+      .rectangle(spawn.x, spawn.y, stats.size, stats.size, stats.color)
+      .setStrokeStyle(3, 0x3b0764, 0.9);
+    const eye = this.add
+      .circle(spawn.x, spawn.y, stats.size * 0.16, 0x0b1220, 0.95)
+      .setDepth(2);
+    enemy.setData('eye', eye);
     enemy.setData('route', { sx: spawn.x, sy: spawn.y, ex: spawn.x, ey: spawn.y });
     enemy.setData('target', { x: spawn.x, y: spawn.y });
     enemy.setData('lastShot', 0);
@@ -2098,6 +2186,23 @@ export class GameScene extends Phaser.Scene {
           const angle = Math.atan2(target.y - enemy.y, target.x - enemy.x);
           const speed = (enemy.getData('speed') as number) * phase.enemySpeedMultiplier;
           body.setVelocity(Math.cos(angle) * speed, Math.sin(angle) * speed);
+        }
+      }
+
+      // «Взгляд» врага смещается по направлению движения
+      const eye = enemy.getData('eye') as Phaser.GameObjects.Arc | undefined;
+      if (eye) {
+        const vx = body.velocity.x;
+        const vy = body.velocity.y;
+        if (vx !== 0 || vy !== 0) {
+          const look = Math.atan2(vy, vx);
+          const offset = enemy.width * 0.24;
+          eye.setPosition(
+            enemy.x + Math.cos(look) * offset,
+            enemy.y + Math.sin(look) * offset,
+          );
+        } else {
+          eye.setPosition(enemy.x, enemy.y);
         }
       }
 
@@ -2223,6 +2328,7 @@ export class GameScene extends Phaser.Scene {
     let followerIndex = 0;
 
     for (const hostage of this.hostages) {
+      hostage.visual.setPosition(hostage.sprite.x, hostage.sprite.y);
       if (!hostage.rescued) continue;
 
       const body = hostage.sprite.body as Phaser.Physics.Arcade.Body;
@@ -2368,7 +2474,7 @@ export class GameScene extends Phaser.Scene {
         .setVisible(true);
       if (this.interactPressed()) {
         nearest.rescued = true;
-        nearest.sprite.setFillStyle(HOSTAGE_RESCUED_COLOR);
+        this.paintHostage(nearest, HOSTAGE_RESCUED_COLOR, HOSTAGE_RESCUED_HEAD_COLOR);
         this.showFloatingText(nearest.sprite.x, nearest.sprite.y, 'Спасён!');
         playPickup();
         track('hostage_rescued', {
@@ -2466,6 +2572,7 @@ export class GameScene extends Phaser.Scene {
       const y = enemy.y;
       const color = enemy.getData('baseColor') as number;
       const size = enemy.width;
+      (enemy.getData('eye') as Phaser.GameObjects.Arc | undefined)?.destroy();
       enemy.destroy();
       this.enemiesKilled += 1;
       this.registerKill(x, y);
@@ -2542,8 +2649,8 @@ export class GameScene extends Phaser.Scene {
     this.combo = 0;
     this.comboExpiresAt = 0;
     this.invulnUntil = this.time.now + PLAYER_INVULN_MS;
-    this.player.setFillStyle(0xff0000);
-    this.time.delayedCall(120, () => this.player.setFillStyle(PLAYER_COLOR));
+    this.playerVisual.setAlpha(0.35);
+    this.time.delayedCall(120, () => this.playerVisual.setAlpha(1));
     playHit();
     this.cameras.main.shake(160, 0.008);
     this.cameras.main.flash(90, 90, 0, 0);
@@ -2559,10 +2666,14 @@ export class GameScene extends Phaser.Scene {
 
     hostage.hp -= damage;
     if (hostage.hp > 0) {
-      hostage.sprite.setFillStyle(0xffffff);
+      this.paintHostage(hostage, 0xffffff, 0xffffff);
       this.time.delayedCall(90, () => {
         if (hostage.sprite.active) {
-          hostage.sprite.setFillStyle(hostage.rescued ? HOSTAGE_RESCUED_COLOR : HOSTAGE_COLOR);
+          this.paintHostage(
+            hostage,
+            hostage.rescued ? HOSTAGE_RESCUED_COLOR : HOSTAGE_COLOR,
+            hostage.rescued ? HOSTAGE_RESCUED_HEAD_COLOR : HOSTAGE_HEAD_COLOR,
+          );
         }
       });
       playHit();
@@ -2572,6 +2683,7 @@ export class GameScene extends Phaser.Scene {
     const x = hostage.sprite.x;
     const y = hostage.sprite.y;
     hostage.sprite.destroy();
+    hostage.visual.destroy();
 
     const index = this.hostages.indexOf(hostage);
     if (index >= 0) this.hostages.splice(index, 1);
@@ -2600,6 +2712,7 @@ export class GameScene extends Phaser.Scene {
       if (!hostage.rescued) continue;
       if (this.evacRect.contains(hostage.sprite.x, hostage.sprite.y)) {
         hostage.sprite.destroy();
+        hostage.visual.destroy();
         this.hostages.splice(i, 1);
         this.hostagesEvacuated += 1;
         this.addMoney(ECONOMY.hostageReward);
@@ -2655,6 +2768,7 @@ export class GameScene extends Phaser.Scene {
     this.playerBody.setVelocity(0, 0);
     this.pickupHint.setVisible(false);
     this.goalPointer.setVisible(false);
+    this.hudPanel.setVisible(false);
     this.caseCarrier?.setVisible(false);
     this.hideBossHud();
     this.setTouchControlsVisible(false);
@@ -3055,19 +3169,19 @@ export class GameScene extends Phaser.Scene {
     );
   }
 
-  /** Строка цели для HUD зависит от контракта. */
+  /** Короткая строка цели для HUD: только иконка и числа. */
   private objectiveLine(): string {
     if (this.contract.type === 'boss') {
-      return `Цель: командир ${Math.max(0, this.bossHp)}/${this.bossMaxHp}`;
+      return `☠ КОМАНДИР ${Math.max(0, this.bossHp)}/${this.bossMaxHp}`;
     }
     if (this.contract.type === 'eliminate') {
-      return `Цель: зачистка ${this.enemiesKilled}/${this.enemiesTotal}`;
+      return `☠ ${this.enemiesKilled}/${this.enemiesTotal}`;
     }
     if (this.contract.type === 'extract') {
       const carried = this.casePicked ? 'дело у вас' : 'дело в здании';
-      return `Цель: ${carried} · заложники ${this.hostagesEvacuated}/${this.generated.hostageSpawns.length}`;
+      return `💼 ${carried} · 👤 ${this.hostagesEvacuated}/${this.generated.hostageSpawns.length}`;
     }
-    return `Цель: заложники ${this.hostagesEvacuated}/${this.generated.hostageSpawns.length}`;
+    return `👤 ${this.hostagesEvacuated}/${this.generated.hostageSpawns.length}`;
   }
 
   private updateHud(): void {
@@ -3076,22 +3190,26 @@ export class GameScene extends Phaser.Scene {
     }
 
     const lines = [
-      `Миссия ${this.missionIndex} · ${this.contract.name} · ${this.difficulty.name} · Фаза: ${this.phase.name}`,
-      `Время: ${this.formatTime(this.missionTimeLeftMs())} / ${this.formatTime(this.contract.timeLimitMs)}`,
-      this.objectiveLine(),
-      `HP: ${this.hp}/${this.maxHp}`,
-      `Враги: ${this.enemiesKilled}/${this.enemiesTotal}`,
-      `Кошелёк: ${this.wallet}₽ (+${this.moneyEarned}) · ★ ${this.totalStars}`,
-      `Оружие: ${this.currentWeapon().name} (Q)`,
-      `Автонаводка: ${this.autoAim ? 'ВКЛ' : 'ВЫКЛ'} (T)`,
+      `❤ ${this.hp}/${this.maxHp}   ⏱ ${this.formatTime(this.missionTimeLeftMs())}   💰 ${this.wallet}₽   ★ ${this.totalStars}`,
+      `${this.objectiveLine()}   Фаза ${this.phaseIndex + 1} · ${this.phase.name}`,
     ];
 
     if (this.hostageDeaths > 0) {
-      lines.push(`Погибли заложники: ${this.hostageDeaths}`);
+      lines.push(`💀 заложники: ${this.hostageDeaths}`);
     }
 
     if (this.combo > 1) {
-      lines.push(`Комбо: ×${this.comboMultiplier()} (${this.combo} подряд)`);
+      lines.push(`🔥 комбо ×${this.comboMultiplier()} (${this.combo} подряд)`);
+    }
+
+    // Первые секунды миссии — короткая подсказка по управлению.
+    const hintAge = this.missionStartedAt > 0 ? this.time.now - this.missionStartedAt : Infinity;
+    if (!this.shopOpen && !this.gameOver && hintAge < 8000) {
+      lines.push(
+        this.isTouch
+          ? 'Стик — идти · ОГОНЬ — стрелять'
+          : 'ПРОБЕЛ / клик — огонь · E — забрать · Q — оружие',
+      );
     }
 
     this.hudText.setText(lines.join('\n'));
