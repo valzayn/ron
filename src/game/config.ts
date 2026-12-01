@@ -11,6 +11,10 @@ export function createGame(parent: string): Phaser.Game {
     physics: {
       default: 'arcade',
     },
+    // Джойстик + кнопка огня + кнопка действия должны жить одновременно.
+    input: {
+      activePointers: 3,
+    },
     scene: [GameScene],
     scale: {
       mode: Phaser.Scale.FIT,

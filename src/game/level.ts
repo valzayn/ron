@@ -117,12 +117,63 @@ export interface Phase {
 
 /**
  * Экономика миссии: награды за действия.
- * Апгрейды покупаются на экране подготовки и действуют текущую миссию.
+ * Награды намеренно небольшие: за одну миссию хватает на 1–2 апгрейда,
+ * а не на полную прокачку.
  */
 export const ECONOMY = {
-  hostageReward: 100,
-  enemyReward: 40,
+  hostageReward: 80,
+  enemyReward: 30,
 } as const;
+
+export type DifficultyId = 'recruit' | 'operator' | 'veteran';
+
+export interface Difficulty {
+  id: DifficultyId;
+  name: string;
+  description: string;
+  enemyHp: number;
+  enemyDamage: number;
+  enemySpeed: number;
+  rewardMultiplier: number;
+  medkitBonus: number;
+}
+
+/**
+ * Три этапа сложности. Меняются характеристики врагов, награда
+ * и число аптечек, поэтому один и тот же контракт ощущается по-разному.
+ */
+export const DIFFICULTIES: Difficulty[] = [
+  {
+    id: 'recruit',
+    name: 'НОВОБРАНЕЦ',
+    description: 'Враги слабее, награда меньше',
+    enemyHp: 0.8,
+    enemyDamage: 0.7,
+    enemySpeed: 0.9,
+    rewardMultiplier: 0.85,
+    medkitBonus: 1,
+  },
+  {
+    id: 'operator',
+    name: 'ОПЕРАТИВНИК',
+    description: 'Стандартные правила',
+    enemyHp: 1,
+    enemyDamage: 1,
+    enemySpeed: 1,
+    rewardMultiplier: 1,
+    medkitBonus: 0,
+  },
+  {
+    id: 'veteran',
+    name: 'ВЕТЕРАН',
+    description: 'Враги сильнее, награда больше',
+    enemyHp: 1.3,
+    enemyDamage: 1.25,
+    enemySpeed: 1.15,
+    rewardMultiplier: 1.3,
+    medkitBonus: -1,
+  },
+];
 
 export type UpgradeId = 'armor' | 'fireRate' | 'damage' | 'speed';
 
@@ -137,9 +188,9 @@ export interface Upgrade {
 }
 
 /**
- * Ветки прокачки в магазине: 4 карточки по 5 уровней.
- * Уровни сохраняются между миссиями (localStorage), эффекты слабее,
- * чтобы прокачка была постепенной.
+ * Ветки прокачки в магазине: 4 карточки по 6 уровней.
+ * Уровни сохраняются между миссиями (localStorage), цены растут,
+ * поэтому прокачка остаётся долгой целью.
  */
 export const UPGRADES: Upgrade[] = [
   {
@@ -147,36 +198,36 @@ export const UPGRADES: Upgrade[] = [
     name: 'Броня',
     icon: '🛡',
     description: '+15 к максимальному HP',
-    basePrice: 150,
-    priceStep: 100,
-    maxLevel: 5,
+    basePrice: 180,
+    priceStep: 120,
+    maxLevel: 6,
   },
   {
     id: 'fireRate',
     name: 'Скорострельность',
     icon: '⚡',
     description: '+8% к темпу огня',
-    basePrice: 200,
-    priceStep: 120,
-    maxLevel: 5,
+    basePrice: 230,
+    priceStep: 150,
+    maxLevel: 6,
   },
   {
     id: 'damage',
     name: 'Урон',
     icon: '🎯',
     description: '+4 к урону пули',
-    basePrice: 180,
-    priceStep: 110,
-    maxLevel: 5,
+    basePrice: 210,
+    priceStep: 130,
+    maxLevel: 6,
   },
   {
     id: 'speed',
     name: 'Скорость',
     icon: '👟',
     description: '+5% к скорости движения',
-    basePrice: 120,
-    priceStep: 80,
-    maxLevel: 5,
+    basePrice: 150,
+    priceStep: 100,
+    maxLevel: 6,
   },
 ];
 
@@ -217,7 +268,7 @@ export const WEAPONS: Weapon[] = [
     name: 'Дробовик',
     icon: '💥',
     description: '3 дробины веером',
-    price: 600,
+    price: 800,
     damage: 15,
     cooldownMs: 650,
     pellets: 3,
@@ -229,7 +280,7 @@ export const WEAPONS: Weapon[] = [
     name: 'ПП',
     icon: '🔥',
     description: 'Быстрый огонь, малый урон',
-    price: 500,
+    price: 650,
     damage: 12,
     cooldownMs: 120,
     pellets: 1,

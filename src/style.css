@@ -20,6 +20,11 @@ body,
 
 body {
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 #app {
@@ -39,4 +44,44 @@ body {
 
 canvas {
   display: block;
+  touch-action: none;
+}
+
+/* Подсказка об ориентации: не блокирует касания, просто висит сверху. */
+#rotate-hint {
+  display: none;
+  position: fixed;
+  top: max(10px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgb(15 23 42 / 85%);
+  color: #e2e8f0;
+  font-size: 13px;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+@media (orientation: portrait) and (pointer: coarse) {
+  #rotate-hint {
+    display: block;
+  }
+}
+
+/* На телефоне убираем рамки и отступы — экран и так маленький. */
+@media (max-width: 720px), (max-height: 520px) {
+  #app {
+    padding: 0;
+  }
+
+  #game {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
 }

@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import {
   BUILDING,
+  DIFFICULTIES,
   ECONOMY,
   PHASES,
   UPGRADES,
@@ -8,9 +9,29 @@ import {
   WORLD_HEIGHT,
   WORLD_WIDTH,
 } from './level';
-import type { Phase, UpgradeId, Wall, Weapon, WeaponId } from './level';
+import type {
+  Difficulty,
+  DifficultyId,
+  Phase,
+  UpgradeId,
+  Wall,
+  Weapon,
+  WeaponId,
+} from './level';
 import { generateLevel } from './generator';
 import type { GeneratedLevel } from './generator';
+import { getContract } from './missions';
+import type { MissionContract } from './missions';
+import {
+  playHit,
+  playHostageDown,
+  playKill,
+  playLose,
+  playPickup,
+  playShot,
+  playUi,
+  playWin,
+} from './sfx';
 
 // ---- Игрок ----
 const PLAYER_SPEED = 260;
@@ -26,19 +47,101 @@ const DAMAGE_PER_LEVEL = 4;
 const SPEED_PER_LEVEL = 0.05;
 
 // ---- Враги ----
-const ENEMY_SIZE = 32;
-const ENEMY_COLOR = 0xef4444;
-const ENEMY_SPEED = 60;
-const ENEMY_HP = 30;
+// Базовый урон; конкретный враг передаёт свой урон вместе с пулей.
 const ENEMY_DAMAGE = 20;
+const BOSS_REWARD = 500;
+
+type EnemyKind = 'scout' | 'soldier' | 'heavy' | 'boss';
+
+interface EnemyStats {
+  kind: EnemyKind;
+  size: number;
+  color: number;
+  hp: number;
+  speed: number;
+  damage: number;
+  fireCooldownMultiplier: number;
+  bulletSpeed: number;
+  pellets: number;
+  spreadRad: number;
+  bulletColor: number;
+}
+
+/**
+ * Архетипы оружия:
+ * - разведчик — быстрый пистолетный одиночный огонь;
+ * - солдат — винтовка, один точный выстрел;
+ * - тяжёлый — дробовик, три дробины веером;
+ * - босс — тяжёлая картечь, пять снарядов веером.
+ */
+const ENEMY_KINDS: Record<EnemyKind, EnemyStats> = {
+  scout: {
+    kind: 'scout',
+    size: 26,
+    color: 0xf59e0b,
+    hp: 20,
+    speed: 90,
+    damage: 8,
+    fireCooldownMultiplier: 0.9,
+    bulletSpeed: 300,
+    pellets: 1,
+    spreadRad: 0,
+    bulletColor: 0xfbbf24,
+  },
+  soldier: {
+    kind: 'soldier',
+    size: 32,
+    color: 0xef4444,
+    hp: 30,
+    speed: 60,
+    damage: ENEMY_DAMAGE,
+    fireCooldownMultiplier: 1,
+    bulletSpeed: 320,
+    pellets: 1,
+    spreadRad: 0,
+    bulletColor: 0xf87171,
+  },
+  heavy: {
+    kind: 'heavy',
+    size: 42,
+    color: 0xb91c1c,
+    hp: 60,
+    speed: 40,
+    damage: 20,
+    fireCooldownMultiplier: 1.5,
+    bulletSpeed: 280,
+    pellets: 3,
+    spreadRad: 0.2,
+    bulletColor: 0xdc2626,
+  },
+  boss: {
+    kind: 'boss',
+    size: 64,
+    color: 0x7c3aed,
+    hp: 320,
+    speed: 52,
+    damage: 35,
+    fireCooldownMultiplier: 1.1,
+    bulletSpeed: 300,
+    pellets: 5,
+    spreadRad: 0.28,
+    bulletColor: 0xc084fc,
+  },
+};
 
 // ---- Заложники ----
 const HOSTAGE_SIZE = 26;
 const HOSTAGE_COLOR = 0x4ade80;
 const HOSTAGE_RESCUED_COLOR = 0xa3e635;
-const HOSTAGE_FOLLOW_SPEED = 210;
+const HOSTAGE_FOLLOW_SPEED = 340;
 const HOSTAGE_FOLLOW_DISTANCE = 70;
+const HOSTAGE_SPACING = 38;
 const HOSTAGE_PICKUP_RADIUS = 60;
+const HOSTAGE_DEATH_FINE = 75;
+
+// ---- След игрока для escort-а ----
+const TRAIL_STEP = 12;
+const TRAIL_MAX_POINTS = 260;
 
 // ---- Аптечки ----
 const MEDKIT_HEAL = 30;
@@ -48,8 +151,9 @@ const MEDKIT_PICKUP_RADIUS = 30;
 // ---- Пули ----
 const BULLET_RADIUS = 4;
 const PLAYER_BULLET_COLOR = 0xfacc15;
-const ENEMY_BULLET_SPEED = 320;
 const ENEMY_BULLET_COLOR = 0xf87171;
+const BULLET_TRACER_W = 14;
+const BULLET_TRACER_H = 3;
 
 // ---- Прицел и автонаводка ----
 const AIM_LENGTH = 70;
@@ -63,6 +167,8 @@ const PHASE_BANNER_MS = 2500;
 // ---- Оформление ----
 const WALL_COLOR = 0x64748b;
 const FLOOR_COLOR = 0x1e293b;
+const ROOM_FLOOR_COLORS = [0x1b2637, 0x24344a];
+const WALL_STROKE_COLOR = 0x94a3b8;
 const EVAC_COLOR = 0x22c55e;
 
 // ---- Магазин ----
@@ -87,16 +193,30 @@ const UPGRADE_KEYS: Record<UpgradeId, string> = {
   speed: 'ron.up.speed',
 };
 
+// ---- Серия миссий, звёзды, комбо, таймер ----
+const MISSION_KEY = 'ron.mission';
+const TOTAL_STARS_KEY = 'ron.stars';
+const STATS_KEY = 'ron.stats';
+const DIFFICULTY_KEY = 'ron.difficulty';
+const MAX_MISSION = 12;
+const SPEED_BONUS_PER_SECOND = 3;
+const COMBO_WINDOW_MS = 4000;
+const COMBO_MAX_STEPS = 4;
+const STAR_HP_RATIO = 0.6;
+const GOAL_POINTER_MARGIN = 46;
+
 interface Bullet {
-  sprite: Phaser.GameObjects.Arc;
+  sprite: Phaser.GameObjects.Rectangle;
   vx: number;
   vy: number;
   fromPlayer: boolean;
+  damage: number;
 }
 
 interface Hostage {
   sprite: Phaser.GameObjects.Arc;
   rescued: boolean;
+  hp: number;
 }
 
 interface Medkit {
@@ -192,6 +312,51 @@ export class GameScene extends Phaser.Scene {
   private lastPointerX = 0;
   private lastPointerY = 0;
 
+  private missionIndex = 1;
+  private totalStars = 0;
+  private combo = 0;
+  private comboExpiresAt = 0;
+  private missionStartedAt = 0;
+  private hostageDeaths = 0;
+  private contract!: MissionContract;
+  private trail: Array<{ x: number; y: number }> = [];
+  private caseSprite?: Phaser.GameObjects.Rectangle;
+  private caseLabel?: Phaser.GameObjects.Text;
+  private caseCarrier?: Phaser.GameObjects.Text;
+  private casePicked = false;
+  private stats: { runs: number; playMs: number } = { runs: 0, playMs: 0 };
+  private shopKey!: Phaser.Input.Keyboard.Key;
+  private goalPointer!: Phaser.GameObjects.Text;
+  private shopProgressText!: Phaser.GameObjects.Text;
+  private shopContractText!: Phaser.GameObjects.Text;
+  private resetText!: Phaser.GameObjects.Text;
+  private resetArmed = false;
+  private resetTimer?: Phaser.Time.TimerEvent;
+
+  private difficultyId: DifficultyId = 'operator';
+  private difficultyKey!: Phaser.Input.Keyboard.Key;
+  private shopDifficultyText!: Phaser.GameObjects.Text;
+
+  private boss?: Phaser.GameObjects.Rectangle;
+  private bossHp = 0;
+  private bossMaxHp = 0;
+  private bossDefeated = false;
+  private bossHpFill?: Phaser.GameObjects.Rectangle;
+  private bossHpLabel?: Phaser.GameObjects.Text;
+  private bossHud: Phaser.GameObjects.GameObject[] = [];
+
+  private isTouch = false;
+  private touchMove = { x: 0, y: 0 };
+  private touchFire = false;
+  private touchInteract = false;
+  private joystickPointerId: number | null = null;
+  private touchControls?: Phaser.GameObjects.Container;
+  private touchZone?: Phaser.GameObjects.Zone;
+  private touchButtons: Phaser.GameObjects.Arc[] = [];
+  private joystickKnob?: Phaser.GameObjects.Arc;
+  private joystickBaseX = 0;
+  private joystickBaseY = 0;
+
   constructor() {
     super('GameScene');
   }
@@ -204,6 +369,10 @@ export class GameScene extends Phaser.Scene {
     return WEAPONS.find((weapon) => weapon.id === this.selectedWeaponId) ?? WEAPONS[0];
   }
 
+  private get difficulty(): Difficulty {
+    return DIFFICULTIES.find((item) => item.id === this.difficultyId) ?? DIFFICULTIES[1];
+  }
+
   create(): void {
     // Важно: сцена переиспользуется при рестарте, поля класса
     // нужно сбрасывать здесь, иначе игра «зависает» после R.
@@ -212,6 +381,7 @@ export class GameScene extends Phaser.Scene {
     this.enemiesKilled = 0;
     this.enemiesTotal = 0;
     this.hostagesEvacuated = 0;
+    this.hostageDeaths = 0;
     this.gameOver = false;
     this.paused = false;
     this.phaseIndex = 0;
@@ -219,15 +389,45 @@ export class GameScene extends Phaser.Scene {
     this.bullets = [];
     this.hostages = [];
     this.medkits = [];
+    this.trail = [];
+    this.casePicked = false;
+    this.caseSprite = undefined;
+    this.caseLabel = undefined;
+    this.caseCarrier = undefined;
+    this.boss = undefined;
+    this.bossHp = 0;
+    this.bossMaxHp = 0;
+    this.bossDefeated = false;
+    this.bossHpFill = undefined;
+    this.bossHpLabel = undefined;
+    this.bossHud = [];
+    this.touchMove = { x: 0, y: 0 };
+    this.touchFire = false;
+    this.touchInteract = false;
+    this.joystickPointerId = null;
+    this.touchControls = undefined;
+    this.touchZone = undefined;
+    this.joystickKnob = undefined;
     this.shopCards = [];
     this.shopWeaponButtons = [];
     this.moneyEarned = 0;
-    this.shopOpen = true;
+    this.combo = 0;
+    this.comboExpiresAt = 0;
+    this.missionStartedAt = 0;
+
+    // Флаг «сразу в бой» выставляет R/M; registry переживает scene.restart()
+    const skipShop = this.registry.get('ron.skipShop') === true;
+    this.registry.set('ron.skipShop', false);
+    this.shopOpen = !skipShop;
     this.shopMessage = '';
+    this.resetArmed = false;
 
     // Постоянный прогресс: кошелёк, рекорд, прокачка, арсенал, автонаводка
     this.wallet = this.readNumber(WALLET_KEY, 0);
     this.bestRun = this.readNumber(BEST_RUN_KEY, 0);
+    this.missionIndex = Phaser.Math.Clamp(this.readNumber(MISSION_KEY, 1), 1, MAX_MISSION);
+    this.totalStars = this.readNumber(TOTAL_STARS_KEY, 0);
+    this.stats = this.readStats();
     this.upgradeLevels = {
       armor: this.readUpgradeLevel('armor'),
       fireRate: this.readUpgradeLevel('fireRate'),
@@ -240,13 +440,31 @@ export class GameScene extends Phaser.Scene {
       ? (savedWeapon as WeaponId)
       : 'pistol';
     this.autoAim = this.readNumber(AUTO_AIM_KEY, 1) === 1;
+
+    const savedDifficulty = this.readString(DIFFICULTY_KEY, 'operator') as DifficultyId;
+    this.difficultyId = DIFFICULTIES.some((item) => item.id === savedDifficulty)
+      ? savedDifficulty
+      : 'operator';
+
+    // На телефоне автонаводка обязательна: без мыши целиться иначе нечем.
+    this.isTouch =
+      this.sys.game.device.input.touch ||
+      new URLSearchParams(window.location.search).get('touch') === '1';
+    if (this.isTouch) this.autoAim = true;
+
     this.applyStats();
 
     this.physics.resume();
     this.physics.world.setBounds(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
 
-    // Новая планировка здания на каждый запуск сцены
-    this.generated = generateLevel();
+    // Контракт определяет цель миссии и модификаторы, планировка — случайная
+    this.contract = getContract(this.missionIndex);
+    this.generated = generateLevel(this.missionIndex, {
+      enemyBonus: this.contract.enemyBonus,
+      medkitCount: this.contract.medkitCount,
+      medkitBonus: this.difficulty.medkitBonus,
+      boss: this.contract.type === 'boss',
+    });
     this.levelWalls = this.generated.walls;
 
     // Пол здания (рисуется под стенами)
@@ -254,20 +472,52 @@ export class GameScene extends Phaser.Scene {
       .rectangle(BUILDING.x, BUILDING.y, BUILDING.width, BUILDING.height, FLOOR_COLOR)
       .setOrigin(0);
 
+    // Лёгкая разница оттенков помогает читать комнаты, а не видеть один пустой пол
+    this.generated.rooms.forEach((room, index) => {
+      this.add
+        .rectangle(
+          room.x,
+          room.y,
+          room.width,
+          room.height,
+          ROOM_FLOOR_COLORS[index % ROOM_FLOOR_COLORS.length],
+          1,
+        )
+        .setOrigin(0)
+        .setStrokeStyle(1, 0x334155, 0.35);
+    });
+
+    // Комната командира визуально выделена
+    if (this.generated.bossRoom) {
+      const bossRoom = this.generated.bossRoom;
+      this.add
+        .rectangle(bossRoom.x, bossRoom.y, bossRoom.width, bossRoom.height, 0x3b0a1a, 0.35)
+        .setOrigin(0)
+        .setStrokeStyle(2, 0x7c3aed, 0.7);
+      this.add
+        .text(bossRoom.x + bossRoom.width / 2, bossRoom.y + 8, 'КОМАНДИР', {
+          fontFamily: 'system-ui, sans-serif',
+          fontSize: '12px',
+          color: '#d8b4fe',
+        })
+        .setOrigin(0.5, 0);
+    }
+
     // Стены как статические тела
     this.walls = this.physics.add.staticGroup();
     for (const wall of this.levelWalls) {
       const rect = this.add
         .rectangle(wall.x, wall.y, wall.width, wall.height, WALL_COLOR)
-        .setOrigin(0);
+        .setOrigin(0)
+        .setStrokeStyle(1, WALL_STROKE_COLOR, 0.3);
       this.walls.add(rect);
     }
 
-    // Игрок — динамическое физическое тело
-    const spawnX = Phaser.Math.Clamp(this.generated.entrance.x - 100, 440, 1440);
+    // Игрок — динамическое физическое тело, спавн у входа с улицы
+    const spawn = this.generated.playerSpawn;
     this.player = this.add.rectangle(
-      spawnX,
-      1240,
+      spawn.x,
+      spawn.y,
       PLAYER_SIZE,
       PLAYER_SIZE,
       PLAYER_COLOR,
@@ -283,6 +533,9 @@ export class GameScene extends Phaser.Scene {
     for (const patrol of this.generated.enemyPatrols) {
       this.createEnemy(patrol);
     }
+    if (this.contract.type === 'boss' && this.generated.bossSpawn) {
+      this.createBoss(this.generated.bossSpawn);
+    }
     this.physics.add.collider(this.enemyGroup, this.walls);
     this.physics.add.collider(this.player, this.enemyGroup);
 
@@ -291,7 +544,7 @@ export class GameScene extends Phaser.Scene {
     for (const spawn of this.generated.hostageSpawns) {
       const sprite = this.add.circle(spawn.x, spawn.y, HOSTAGE_SIZE, HOSTAGE_COLOR);
       this.hostageGroup.add(sprite);
-      this.hostages.push({ sprite, rescued: false });
+      this.hostages.push({ sprite, rescued: false, hp: this.contract.hostageHp });
     }
     this.physics.add.collider(this.hostageGroup, this.walls);
     this.physics.add.collider(this.hostageGroup, this.enemyGroup);
@@ -312,21 +565,40 @@ export class GameScene extends Phaser.Scene {
       this.medkits.push({ sprite, label });
     }
 
-    // Зона эвакуации на улице под входной дверью
-    const evacX = this.generated.entrance.x - 30;
-    const evacWidth = this.generated.entrance.width + 60;
-    this.evacRect = new Phaser.Geom.Rectangle(evacX, 1170, evacWidth, 75);
+    // Зона эвакуации на улице у входа (сторона входа случайная)
+    const evac = this.generated.evac;
+    this.evacRect = new Phaser.Geom.Rectangle(evac.x, evac.y, evac.width, evac.height);
     this.add
-      .rectangle(evacX, 1170, evacWidth, 75, EVAC_COLOR, 0.12)
+      .rectangle(evac.x, evac.y, evac.width, evac.height, EVAC_COLOR, 0.12)
       .setOrigin(0)
       .setStrokeStyle(2, EVAC_COLOR, 0.9);
     this.add
-      .text(evacX + evacWidth / 2, 1160, 'ЭВАКУАЦИЯ', {
+      .text(evac.x + evac.width / 2, evac.y + 4, 'ЭВАКУАЦИЯ', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '14px',
+        fontSize: '12px',
         color: '#bbf7d0',
       })
-      .setOrigin(0.5, 1);
+      .setOrigin(0.5, 0);
+
+    // Дело для миссии «Изъятие»
+    if (this.contract.type === 'extract') {
+      const caseSpawn = this.generated.caseSpawn;
+      this.caseSprite = this.add
+        .rectangle(caseSpawn.x, caseSpawn.y, 22, 22, 0xfbbf24)
+        .setStrokeStyle(2, 0xfde68a);
+      this.caseLabel = this.add
+        .text(caseSpawn.x, caseSpawn.y - 26, 'ДЕЛО', {
+          fontFamily: 'system-ui, sans-serif',
+          fontSize: '12px',
+          color: '#fde68a',
+        })
+        .setOrigin(0.5);
+      this.caseCarrier = this.add
+        .text(0, 0, '💼', { fontFamily: 'system-ui, sans-serif', fontSize: '18px' })
+        .setOrigin(0.5)
+        .setDepth(8)
+        .setVisible(false);
+    }
 
     // Управление: WASD — движение, стрелки — прицел
     if (!this.input.keyboard) {
@@ -350,6 +622,8 @@ export class GameScene extends Phaser.Scene {
     this.pauseKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.P);
     this.cycleKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.Q);
     this.autoAimKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.T);
+    this.shopKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.M);
+    this.difficultyKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.F);
     this.shopKeys = [
       this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ONE),
       this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.TWO),
@@ -399,20 +673,40 @@ export class GameScene extends Phaser.Scene {
 
     // Всплывающее сообщение (переключение автонаводки и оружия)
     this.toastText = this.add
-      .text(this.scale.width / 2, 600, '', {
+      .text(this.scale.width / 2, 590, '', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '18px',
         color: '#ffffff',
         backgroundColor: '#111827cc',
         padding: { x: 12, y: 6 },
+        align: 'center',
+        wordWrap: { width: 700 },
       })
       .setOrigin(0.5)
       .setScrollFactor(0)
       .setDepth(16)
       .setVisible(false);
 
+    // Указатель на цель (заложник или зона эвакуации) у края экрана
+    this.goalPointer = this.add
+      .text(0, 0, '➤', {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '30px',
+        color: '#facc15',
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(9)
+      .setVisible(false);
+
     this.createShop();
     this.createPauseOverlay();
+    if (this.isTouch) this.createTouchControls();
+    this.hudText.setVisible(!this.shopOpen);
+    if (!this.shopOpen) {
+      this.shopContainer.setVisible(false);
+      this.beginMission();
+    }
     this.updateHud();
   }
 
@@ -421,7 +715,11 @@ export class GameScene extends Phaser.Scene {
 
     if (this.gameOver) {
       if (Phaser.Input.Keyboard.JustDown(this.restartKey)) {
-        this.scene.restart();
+        this.restartMission();
+      } else if (Phaser.Input.Keyboard.JustDown(this.fireKey)) {
+        this.advanceMission();
+      } else if (Phaser.Input.Keyboard.JustDown(this.shopKey)) {
+        this.openShop();
       }
       return;
     }
@@ -435,7 +733,9 @@ export class GameScene extends Phaser.Scene {
       if (Phaser.Input.Keyboard.JustDown(this.pauseKey)) {
         this.resumeGame();
       } else if (Phaser.Input.Keyboard.JustDown(this.restartKey)) {
-        this.scene.restart();
+        this.restartMission();
+      } else if (Phaser.Input.Keyboard.JustDown(this.shopKey)) {
+        this.openShop();
       }
       return;
     }
@@ -446,7 +746,12 @@ export class GameScene extends Phaser.Scene {
     }
 
     if (Phaser.Input.Keyboard.JustDown(this.restartKey)) {
-      this.scene.restart();
+      this.restartMission();
+      return;
+    }
+
+    if (Phaser.Input.Keyboard.JustDown(this.shopKey)) {
+      this.openShop();
       return;
     }
 
@@ -458,14 +763,18 @@ export class GameScene extends Phaser.Scene {
     }
 
     this.movePlayer(time);
+    this.updateTrail();
     this.updateAim();
     this.updatePhase();
     this.updateEnemies(time);
     this.updateHostages();
     this.updateMedkits();
     this.updatePickupHint();
+    this.updateCase();
     this.updateBullets(seconds);
     this.checkEvacuation();
+    this.checkMissionObjective();
+    this.updateGoalPointer();
     this.updateHud();
   }
 
@@ -479,11 +788,21 @@ export class GameScene extends Phaser.Scene {
     const panelH = 620;
     const container = this.add.container(0, 0).setScrollFactor(0).setDepth(30);
 
+    // Затемняем мир под магазином, чтобы не просвечивали стены
+    const backdrop = this.add.rectangle(
+      cx,
+      this.scale.height / 2,
+      this.scale.width,
+      this.scale.height,
+      0x0f172a,
+      0.985,
+    );
+
     const panel = this.add
       .rectangle(cx, this.scale.height / 2, panelW, panelH, SHOP_PANEL_COLOR, 0.97)
       .setStrokeStyle(2, 0x334155);
     const title = this.add
-      .text(cx, 32, 'ПОДГОТОВКА К ОПЕРАЦИИ', {
+      .text(cx, 32, `ОПЕРАЦИЯ №${this.missionIndex} — ${this.contract.name}`, {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '24px',
         fontStyle: 'bold',
@@ -491,22 +810,61 @@ export class GameScene extends Phaser.Scene {
       })
       .setOrigin(0.5);
 
+    // Сброс прогресса: два клика подряд, чтобы не нажать случайно
+    this.resetText = this.add
+      .text(cx + panelW / 2 - 20, 32, 'СБРОСИТЬ ПРОГРЕСС', {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '11px',
+        color: '#f87171',
+      })
+      .setOrigin(1, 0.5)
+      .setInteractive({ useHandCursor: true });
+    this.resetText.on('pointerdown', () => {
+      if (this.shopOpen) this.requestReset();
+    });
+
     this.shopWalletText = this.add
-      .text(cx, 64, '', {
+      .text(cx, 62, '', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '16px',
         color: '#cbd5e1',
       })
       .setOrigin(0.5);
 
-    container.add([panel, title, this.shopWalletText]);
+    // Прогресс и ближайшая покупка — чтобы всегда была видимая цель
+    this.shopProgressText = this.add
+      .text(cx, 86, '', {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '12px',
+        color: '#facc15',
+      })
+      .setOrigin(0.5);
+
+    // Контракт миссии: цель и модификаторы
+    this.shopContractText = this.add
+      .text(cx, 106, '', {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '12px',
+        color: '#fca5a5',
+      })
+      .setOrigin(0.5);
+
+    container.add([
+      backdrop,
+      panel,
+      title,
+      this.resetText,
+      this.shopWalletText,
+      this.shopProgressText,
+      this.shopContractText,
+    ]);
 
     // Карточки апгрейдов 2×2 (по 5 уровней)
     const cardCenters = [
-      { x: cx - 185, y: 150 },
-      { x: cx + 185, y: 150 },
-      { x: cx - 185, y: 278 },
-      { x: cx + 185, y: 278 },
+      { x: cx - 185, y: 185 },
+      { x: cx + 185, y: 185 },
+      { x: cx - 185, y: 303 },
+      { x: cx + 185, y: 303 },
     ];
 
     UPGRADES.forEach((upgrade, index) => {
@@ -567,7 +925,7 @@ export class GameScene extends Phaser.Scene {
 
     // Арсенал: 3 кнопки оружия
     const weaponsLabel = this.add
-      .text(cx, 345, 'ОРУЖИЕ — клик, чтобы купить или выбрать (Q в бою)', {
+      .text(cx, 372, 'ОРУЖИЕ — клик, чтобы купить или выбрать (Q в бою)', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '14px',
         color: '#cbd5e1',
@@ -578,7 +936,7 @@ export class GameScene extends Phaser.Scene {
     const weaponCenters = [cx - 240, cx, cx + 240];
     WEAPONS.forEach((weapon, index) => {
       const x = weaponCenters[index];
-      const y = 388;
+      const y = 412;
       const background = this.add
         .rectangle(x, y, WEAPON_BUTTON_W, WEAPON_BUTTON_H, CARD_COLOR, 1)
         .setStrokeStyle(2, CARD_STROKE)
@@ -614,7 +972,7 @@ export class GameScene extends Phaser.Scene {
     });
 
     this.shopMessageText = this.add
-      .text(cx, 442, '', {
+      .text(cx, 466, '', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '15px',
         color: '#fca5a5',
@@ -623,7 +981,7 @@ export class GameScene extends Phaser.Scene {
     container.add(this.shopMessageText);
 
     const startButton = this.add
-      .rectangle(cx, 488, 400, 46, 0x22c55e, 1)
+      .rectangle(cx, 500, 400, 46, 0x22c55e, 1)
       .setStrokeStyle(2, 0x16a34a)
       .setInteractive({ useHandCursor: true });
     startButton.on('pointerdown', () => {
@@ -632,7 +990,7 @@ export class GameScene extends Phaser.Scene {
     startButton.on('pointerover', () => startButton.setFillStyle(0x4ade80));
     startButton.on('pointerout', () => startButton.setFillStyle(0x22c55e));
     const startLabel = this.add
-      .text(cx, 488, 'НАЧАТЬ ОПЕРАЦИЮ (ПРОБЕЛ)', {
+      .text(cx, 500, 'НАЧАТЬ ОПЕРАЦИЮ (ПРОБЕЛ)', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '17px',
         fontStyle: 'bold',
@@ -643,18 +1001,18 @@ export class GameScene extends Phaser.Scene {
     const controls = this.add
       .text(
         cx,
-        542,
-        'Клик по карточке = покупка · 1–4 апгрейды · WASD движение · стрелки прицел · Q оружие · T автонаводка · E заложник · P пауза',
+        544,
+        'Клик по карточке = покупка · 1–4 апгрейды · WASD движение · стрелки прицел · Q оружие · T автонаводка · F сложность · E заложник · P пауза · M магазин',
         {
           fontFamily: 'system-ui, sans-serif',
-          fontSize: '12px',
+          fontSize: '11px',
           color: '#94a3b8',
         },
       )
       .setOrigin(0.5);
 
     this.shopAutoAimText = this.add
-      .text(cx, 576, '', {
+      .text(cx, 578, '', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '15px',
         color: '#facc15',
@@ -665,7 +1023,25 @@ export class GameScene extends Phaser.Scene {
       if (this.shopOpen) this.toggleAutoAim();
     });
 
-    container.add([startButton, startLabel, controls, this.shopAutoAimText]);
+    this.shopDifficultyText = this.add
+      .text(cx, 604, '', {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '13px',
+        color: '#93c5fd',
+      })
+      .setOrigin(0.5)
+      .setInteractive({ useHandCursor: true });
+    this.shopDifficultyText.on('pointerdown', () => {
+      if (this.shopOpen) this.cycleDifficulty();
+    });
+
+    container.add([
+      startButton,
+      startLabel,
+      controls,
+      this.shopAutoAimText,
+      this.shopDifficultyText,
+    ]);
 
     // Важно для кликов мышью: у каждого дочернего объекта контейнера
     // должен быть scrollFactor 0, иначе Phaser проверяет попадание
@@ -689,6 +1065,10 @@ export class GameScene extends Phaser.Scene {
       this.toggleAutoAim();
     }
 
+    if (Phaser.Input.Keyboard.JustDown(this.difficultyKey)) {
+      this.cycleDifficulty();
+    }
+
     this.renderShop();
 
     if (Phaser.Input.Keyboard.JustDown(this.fireKey)) {
@@ -697,10 +1077,94 @@ export class GameScene extends Phaser.Scene {
   }
 
   private startMission(): void {
-    this.shopOpen = false;
     this.shopMessage = '';
     this.shopContainer.setVisible(false);
     this.applyStats();
+    this.beginMission();
+  }
+
+  /** Два клика по кнопке сбрасывают весь сохранённый прогресс. */
+  private requestReset(): void {
+    if (!this.resetArmed) {
+      this.resetArmed = true;
+      this.resetText.setText('ТОЧНО СБРОСИТЬ? ЕЩЁ РАЗ');
+      this.resetTimer?.remove();
+      this.resetTimer = this.time.delayedCall(3000, () => {
+        this.resetArmed = false;
+        this.resetText.setText('СБРОСИТЬ ПРОГРЕСС');
+      });
+      return;
+    }
+
+    this.resetTimer?.remove();
+    this.resetArmed = false;
+    this.clearProgress();
+  }
+
+  /** Удаляет только ключи игры, не трогая остальной localStorage. */
+  private clearProgress(): void {
+    try {
+      for (let i = window.localStorage.length - 1; i >= 0; i--) {
+        const key = window.localStorage.key(i);
+        if (key?.startsWith('ron.')) window.localStorage.removeItem(key);
+      }
+    } catch {
+      // localStorage недоступен — сбрасывать нечего
+    }
+
+    this.registry.set('ron.skipShop', false);
+    this.scene.restart();
+  }
+
+  /** Общий вход в бой: и из магазина, и при мгновенном рестарте. */
+  private beginMission(): void {
+    this.shopOpen = false;
+    this.missionStartedAt = this.time.now;
+    this.setTouchControlsVisible(this.isTouch);
+    // Секунда-полторы защиты на входе: враги не успевают расстрелять
+    // игрока через дверной проём сразу после спавна.
+    this.invulnUntil = this.time.now + 1500;
+    this.combo = 0;
+    this.comboExpiresAt = 0;
+    this.trail = [{ x: this.player.x, y: this.player.y }];
+    this.goalPointer.setVisible(false);
+    this.hudText.setVisible(true);
+    this.stats.runs += 1;
+    this.writeStats();
+    this.showToast(`${this.contract.name}: ${this.contract.objective}`);
+  }
+
+  /** Учитывает время недоигранной миссии в метриках. */
+  private stopMissionClock(): void {
+    if (this.missionStartedAt <= 0) return;
+    this.stats.playMs += this.missionElapsedMs();
+    this.missionStartedAt = 0;
+    this.writeStats();
+  }
+
+  /** R — заново эту же миссию, без экрана подготовки. */
+  private restartMission(): void {
+    this.stopMissionClock();
+    this.registry.set('ron.skipShop', true);
+    this.scene.restart();
+  }
+
+  /** M — вернуться в магазин, прогресс и кошелёк сохраняются. */
+  private openShop(): void {
+    this.stopMissionClock();
+    this.registry.set('ron.skipShop', false);
+    this.scene.restart();
+  }
+
+  /** Победа: следующая миссия и снова магазин для подготовки. */
+  private advanceMission(): void {
+    this.stopMissionClock();
+    if (this.missionIndex < MAX_MISSION) {
+      this.missionIndex += 1;
+      this.writeNumber(MISSION_KEY, this.missionIndex);
+    }
+    this.registry.set('ron.skipShop', false);
+    this.scene.restart();
   }
 
   private currentPrice(upgradeId: UpgradeId): number {
@@ -730,6 +1194,7 @@ export class GameScene extends Phaser.Scene {
     this.upgradeLevels[upgradeId] = level + 1;
     this.writeNumber(UPGRADE_KEYS[upgradeId], level + 1);
     this.applyStats();
+    playUi();
     this.shopMessage = `${upgrade.name}: уровень ${level + 1} (сохранится)`;
     this.renderShop();
   }
@@ -752,6 +1217,7 @@ export class GameScene extends Phaser.Scene {
     this.writeNumber(WALLET_KEY, this.wallet);
     this.ownedWeapons = [...this.ownedWeapons, weaponId];
     this.writeString(WEAPONS_OWNED_KEY, JSON.stringify(this.ownedWeapons));
+    playUi();
     this.selectWeapon(weaponId);
     this.shopMessage = `Куплено навсегда: ${weapon.name}`;
   }
@@ -767,9 +1233,14 @@ export class GameScene extends Phaser.Scene {
     this.shopWalletText.setText(
       `Кошелёк: ${this.wallet}₽   ·   Рекорд миссии: ${this.bestRun}₽   ·   Прогресс сохраняется`,
     );
+    this.shopProgressText.setText(this.shopProgressLine());
+    this.shopContractText.setText(this.contractLine());
     this.shopMessageText.setText(this.shopMessage);
     this.shopAutoAimText.setText(
       `Автонаводка: ${this.autoAim ? 'ВКЛ' : 'ВЫКЛ'} — нажми T или кликни здесь`,
+    );
+    this.shopDifficultyText.setText(
+      `Сложность: ${this.difficulty.name} — ${this.difficulty.description} (клик или F)`,
     );
 
     for (const card of this.shopCards) {
@@ -809,6 +1280,45 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  /** Цель контракта и его условия — видны до старта миссии. */
+  private contractLine(): string {
+    const conditions =
+      this.contract.modifiers.length > 0
+        ? `Условия: ${this.contract.modifiers.map((modifier) => modifier.name).join(', ')}`
+        : 'Без дополнительных условий';
+    return `Цель: ${this.contract.objective}   ·   ${conditions}`;
+  }
+
+  /** Строка прогресса: звёзды, число заходов и ближайшая покупка. */
+  private shopProgressLine(): string {
+    const minutes = Math.round(this.stats.playMs / 60000);
+    return [
+      `★ ${this.totalStars}`,
+      `Заходов: ${this.stats.runs}`,
+      `В игре: ${minutes} мин`,
+      this.nextPurchaseGoal(),
+    ].join('   ·   ');
+  }
+
+  /** Самая дешёвая доступная цель — чтобы в магазине всегда было «к чему идти». */
+  private nextPurchaseGoal(): string {
+    let best: { name: string; price: number } | null = null;
+
+    for (const upgrade of UPGRADES) {
+      if (this.upgradeLevels[upgrade.id] >= upgrade.maxLevel) continue;
+      const price = this.currentPrice(upgrade.id);
+      if (!best || price < best.price) best = { name: upgrade.name, price };
+    }
+    for (const weapon of WEAPONS) {
+      if (this.ownedWeapons.includes(weapon.id)) continue;
+      if (!best || weapon.price < best.price) best = { name: weapon.name, price: weapon.price };
+    }
+
+    if (!best) return 'Всё прокачано';
+    if (this.wallet >= best.price) return `Доступно: «${best.name}» за ${best.price}₽`;
+    return `До «${best.name}»: ${this.wallet}/${best.price}₽`;
+  }
+
   // ---------------------------------------------------------------------------
   // Пауза и уведомления
   // ---------------------------------------------------------------------------
@@ -832,21 +1342,72 @@ export class GameScene extends Phaser.Scene {
       })
       .setOrigin(0.5);
     const hint = this.add
-      .text(this.scale.width / 2, this.scale.height / 2 + 30, 'P — продолжить · R — начать заново', {
-        fontFamily: 'system-ui, sans-serif',
-        fontSize: '18px',
-        color: '#cbd5e1',
-      })
+      .text(
+        this.scale.width / 2,
+        this.scale.height / 2 + 30,
+        'P — продолжить · R — заново · M — в магазин',
+        {
+          fontFamily: 'system-ui, sans-serif',
+          fontSize: '18px',
+          color: '#cbd5e1',
+        },
+      )
       .setOrigin(0.5);
 
     container.add([dim, title, hint]);
+
+    this.addOverlayButton(container, this.scale.width / 2, this.scale.height / 2 + 90, 'ПРОДОЛЖИТЬ', () => {
+      if (this.paused) this.resumeGame();
+    });
+    this.addOverlayButton(container, this.scale.width / 2, this.scale.height / 2 + 144, 'ЗАНОВО', () => {
+      if (this.paused) this.restartMission();
+    });
+    this.addOverlayButton(container, this.scale.width / 2, this.scale.height / 2 + 198, 'В МАГАЗИН', () => {
+      if (this.paused) this.openShop();
+    });
+
     container.setVisible(false);
     this.pauseContainer = container;
+  }
+
+  /**
+   * Кнопка для оверлеев паузы и результата. Нужна в первую очередь
+   * на телефоне, где клавиш P/R/M/ПРОБЕЛ физически нет.
+   */
+  private addOverlayButton(
+    container: Phaser.GameObjects.Container,
+    x: number,
+    y: number,
+    label: string,
+    onClick: () => void,
+  ): void {
+    // scrollFactor(0) обязателен каждому ребёнку: Phaser считает попадание
+    // по scrollFactor самого объекта, а не контейнера, иначе клики «уезжают».
+    const bg = this.add
+      .rectangle(x, y, 210, 44, 0x1f2937, 0.95)
+      .setStrokeStyle(1, 0x64748b, 0.9)
+      .setScrollFactor(0)
+      .setInteractive({ useHandCursor: true });
+    const text = this.add
+      .text(x, y, label, {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '17px',
+        fontStyle: 'bold',
+        color: '#e2e8f0',
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0);
+
+    bg.on('pointerover', () => bg.setFillStyle(0x334155, 1));
+    bg.on('pointerout', () => bg.setFillStyle(0x1f2937, 0.95));
+    bg.on('pointerdown', () => onClick());
+    container.add([bg, text]);
   }
 
   private pauseGame(): void {
     this.paused = true;
     this.physics.pause();
+    this.setTouchControlsVisible(false);
     this.pauseContainer.setVisible(true);
   }
 
@@ -854,6 +1415,7 @@ export class GameScene extends Phaser.Scene {
     this.paused = false;
     this.physics.resume();
     this.pauseContainer.setVisible(false);
+    this.setTouchControlsVisible(this.isTouch);
   }
 
   private showToast(message: string): void {
@@ -868,6 +1430,189 @@ export class GameScene extends Phaser.Scene {
     this.showToast(`Автонаводка: ${this.autoAim ? 'ВКЛ' : 'ВЫКЛ'}`);
     this.updateHud();
     this.renderShop();
+  }
+
+  private cycleDifficulty(): void {
+    const index = DIFFICULTIES.findIndex((item) => item.id === this.difficultyId);
+    const next = DIFFICULTIES[(index + 1) % DIFFICULTIES.length];
+    this.difficultyId = next.id;
+    this.writeString(DIFFICULTY_KEY, next.id);
+    this.shopMessage = `Сложность: ${next.name} — ${next.description}`;
+    this.renderShop();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Сенсорное управление
+  // ---------------------------------------------------------------------------
+
+  private createTouchControls(): void {
+    this.input.addPointer(2);
+
+    const width = this.scale.width;
+    const height = this.scale.height;
+    const container = this.add.container(0, 0).setScrollFactor(0).setDepth(14);
+
+    this.joystickBaseX = 110;
+    this.joystickBaseY = height - 110;
+    const base = this.add
+      .circle(this.joystickBaseX, this.joystickBaseY, 62, 0x1e293b, 0.55)
+      .setStrokeStyle(2, 0x94a3b8, 0.4);
+    this.joystickKnob = this.add.circle(
+      this.joystickBaseX,
+      this.joystickBaseY,
+      26,
+      0x38bdf8,
+      0.8,
+    );
+
+    const fire = this.add
+      .circle(width - 100, height - 100, 48, 0xef4444, 0.3)
+      .setStrokeStyle(2, 0xef4444, 0.8);
+    const fireLabel = this.add
+      .text(width - 100, height - 100, 'ОГОНЬ', {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '14px',
+        fontStyle: 'bold',
+        color: '#ffffff',
+      })
+      .setOrigin(0.5);
+
+    const interact = this.add
+      .circle(width - 100, height - 210, 34, 0x22c55e, 0.3)
+      .setStrokeStyle(2, 0x22c55e, 0.8);
+    const interactLabel = this.add
+      .text(width - 100, height - 210, 'E', {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '18px',
+        fontStyle: 'bold',
+        color: '#ffffff',
+      })
+      .setOrigin(0.5);
+
+    const pause = this.add
+      .circle(width - 40, 32, 20, 0x0b1220, 0.75)
+      .setStrokeStyle(1, 0x94a3b8, 0.8);
+    const pauseLabel = this.add
+      .text(width - 40, 32, 'II', {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#ffffff',
+      })
+      .setOrigin(0.5);
+
+    this.touchButtons = [fire, interact, pause];
+
+    fire.on('pointerdown', () => {
+      if (this.missionInputActive()) this.touchFire = true;
+    });
+    fire.on('pointerup', () => {
+      this.touchFire = false;
+    });
+    fire.on('pointerout', () => {
+      this.touchFire = false;
+    });
+
+    interact.on('pointerdown', () => {
+      if (this.missionInputActive()) this.touchInteract = true;
+    });
+
+    pause.on('pointerdown', () => {
+      if (this.shopOpen || this.gameOver) return;
+      if (this.paused) this.resumeGame();
+      else this.pauseGame();
+    });
+
+    this.touchZone = this.add
+      .zone(0, 0, width / 2, height)
+      .setOrigin(0)
+      .setScrollFactor(0);
+    this.touchZone.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      if (!this.missionInputActive()) return;
+      this.joystickPointerId = pointer.id;
+      this.updateJoystick(pointer);
+    });
+    this.touchZone.on('pointermove', (pointer: Phaser.Input.Pointer) => {
+      if (pointer.id === this.joystickPointerId) this.updateJoystick(pointer);
+    });
+    const release = (pointer: Phaser.Input.Pointer) => {
+      if (pointer.id === this.joystickPointerId) this.resetJoystick();
+    };
+    this.touchZone.on('pointerup', release);
+    this.touchZone.on('pointerupoutside', release);
+
+    container.add([
+      base,
+      this.joystickKnob,
+      fire,
+      fireLabel,
+      interact,
+      interactLabel,
+      pause,
+      pauseLabel,
+    ]);
+
+    // Тот же приём, что и в магазине: без этого hit-area считается
+    // в мировых координатах и кнопки не нажимаются при сдвинутой камере.
+    container.each((child: Phaser.GameObjects.GameObject) => {
+      (child as unknown as Phaser.GameObjects.Components.ScrollFactor).setScrollFactor(0);
+    });
+
+    this.touchControls = container;
+    this.setTouchControlsVisible(false);
+  }
+
+  private missionInputActive(): boolean {
+    return !this.shopOpen && !this.gameOver && !this.paused && this.missionStartedAt > 0;
+  }
+
+  private setTouchControlsVisible(visible: boolean): void {
+    this.touchControls?.setVisible(visible);
+
+    for (const button of this.touchButtons) {
+      if (visible) button.setInteractive({ useHandCursor: true });
+      else button.disableInteractive();
+    }
+
+    if (this.touchZone) {
+      if (visible) this.touchZone.setInteractive();
+      else this.touchZone.disableInteractive();
+    }
+
+    if (!visible) {
+      this.touchFire = false;
+      this.resetJoystick();
+    }
+  }
+
+  private updateJoystick(pointer: Phaser.Input.Pointer): void {
+    const dx = pointer.x - this.joystickBaseX;
+    const dy = pointer.y - this.joystickBaseY;
+    const max = 62;
+    const distance = Math.hypot(dx, dy);
+    const scale = distance > max ? max / distance : 1;
+
+    this.touchMove = {
+      x: (dx * scale) / max,
+      y: (dy * scale) / max,
+    };
+    this.joystickKnob?.setPosition(
+      this.joystickBaseX + dx * scale,
+      this.joystickBaseY + dy * scale,
+    );
+  }
+
+  private resetJoystick(): void {
+    this.joystickPointerId = null;
+    this.touchMove = { x: 0, y: 0 };
+    this.joystickKnob?.setPosition(this.joystickBaseX, this.joystickBaseY);
+  }
+
+  private interactPressed(): boolean {
+    const keyboard = Phaser.Input.Keyboard.JustDown(this.rescueKey);
+    const touch = this.touchInteract;
+    this.touchInteract = false;
+    return keyboard || touch;
   }
 
   private cycleWeapon(): void {
@@ -904,27 +1649,29 @@ export class GameScene extends Phaser.Scene {
   }
 
   private movePlayer(time: number): void {
-    let dx = 0;
-    let dy = 0;
+    // Джойстик имеет приоритет: его вектор уже нормализован по радиусу.
+    let dx = this.touchMove.x;
+    let dy = this.touchMove.y;
 
-    if (this.wasd.left.isDown) dx -= 1;
-    if (this.wasd.right.isDown) dx += 1;
-    if (this.wasd.up.isDown) dy -= 1;
-    if (this.wasd.down.isDown) dy += 1;
+    if (dx === 0 && dy === 0) {
+      if (this.wasd.left.isDown) dx -= 1;
+      if (this.wasd.right.isDown) dx += 1;
+      if (this.wasd.up.isDown) dy -= 1;
+      if (this.wasd.down.isDown) dy += 1;
+    }
 
     if (dx !== 0 || dy !== 0) {
       const length = Math.hypot(dx, dy);
-      const speed = this.playerSpeed();
+      // На аналоговом стике длина < 1 — это медленное движение.
+      const speed = this.playerSpeed() * Math.min(1, length);
       this.playerBody.setVelocity((dx / length) * speed, (dy / length) * speed);
     } else {
       this.playerBody.setVelocity(0, 0);
     }
 
-    // Выстрел: пробел, пули летят по направлению прицела
-    if (
-      Phaser.Input.Keyboard.JustDown(this.fireKey) &&
-      time - this.lastPlayerShot >= this.playerFireCooldownMs()
-    ) {
+    // Выстрел: пробел или удержание сенсорной кнопки, пули летят по прицелу
+    const firePressed = Phaser.Input.Keyboard.JustDown(this.fireKey) || this.touchFire;
+    if (firePressed && time - this.lastPlayerShot >= this.playerFireCooldownMs()) {
       this.shoot();
       this.lastPlayerShot = time;
     }
@@ -942,16 +1689,51 @@ export class GameScene extends Phaser.Scene {
         true,
       );
     }
+    playShot(weapon.id);
+    this.cameras.main.shake(50, 0.0015);
+    this.spawnMuzzleFlash();
   }
 
-  private spawnBullet(x: number, y: number, angle: number, speed: number, fromPlayer: boolean): void {
-    const color = fromPlayer ? PLAYER_BULLET_COLOR : ENEMY_BULLET_COLOR;
-    const sprite = this.add.circle(x, y, BULLET_RADIUS, color);
+  private spawnMuzzleFlash(): void {
+    const flash = this.add
+      .circle(
+        this.player.x + Math.cos(this.aimAngle) * 22,
+        this.player.y + Math.sin(this.aimAngle) * 22,
+        9,
+        0xfff176,
+        0.9,
+      )
+      .setDepth(8);
+
+    this.tweens.add({
+      targets: flash,
+      alpha: 0,
+      scale: 0.4,
+      duration: 90,
+      onComplete: () => flash.destroy(),
+    });
+  }
+
+  private spawnBullet(
+    x: number,
+    y: number,
+    angle: number,
+    speed: number,
+    fromPlayer: boolean,
+    damage = ENEMY_DAMAGE,
+    color?: number,
+  ): void {
+    const bulletColor = color ?? (fromPlayer ? PLAYER_BULLET_COLOR : ENEMY_BULLET_COLOR);
+    const sprite = this.add
+      .rectangle(x, y, BULLET_TRACER_W, BULLET_TRACER_H, bulletColor)
+      .setRotation(angle);
+
     this.bullets.push({
       sprite,
       vx: Math.cos(angle) * speed,
       vy: Math.sin(angle) * speed,
       fromPlayer,
+      damage,
     });
   }
 
@@ -982,6 +1764,11 @@ export class GameScene extends Phaser.Scene {
           autoTarget.y - this.player.y,
           autoTarget.x - this.player.x,
         );
+      } else if (this.isTouch) {
+        // На телефоне курсора нет: без цели стреляем по направлению джойстика.
+        if (this.touchMove.x !== 0 || this.touchMove.y !== 0) {
+          this.aimAngle = Math.atan2(this.touchMove.y, this.touchMove.x);
+        }
       } else if (
         pointer.worldX !== this.lastPointerX ||
         pointer.worldY !== this.lastPointerY
@@ -1026,15 +1813,22 @@ export class GameScene extends Phaser.Scene {
     return best;
   }
 
-  /** Переход к следующей фазе по числу спасённых заложников. */
+  /** Переход к следующей фазе. У «Зачистки» фаза зависит от убитых врагов. */
   private updatePhase(): void {
     const next = PHASES[this.phaseIndex + 1];
-    if (!next || this.hostagesEvacuated < next.hostagesRequired) return;
+    if (!next) return;
+
+    const isEliminate = this.contract.type === 'eliminate';
+    const required = isEliminate
+      ? Math.ceil(this.generated.enemyPatrols.length / 2)
+      : next.hostagesRequired;
+    const progress = isEliminate ? this.enemiesKilled : this.hostagesEvacuated;
+    if (progress < required) return;
 
     this.phaseIndex += 1;
     const phase = this.phase;
 
-    if (phase.reinforcements > 0) {
+    if (phase.reinforcements > 0 && this.contract.type === 'rescue') {
       this.spawnReinforcements(phase.reinforcements);
     }
 
@@ -1050,14 +1844,139 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  private createEnemy(patrol: { sx: number; sy: number; ex: number; ey: number }): void {
-    const enemy = this.add.rectangle(patrol.sx, patrol.sy, ENEMY_SIZE, ENEMY_SIZE, ENEMY_COLOR);
+  private createEnemy(
+    patrol: { sx: number; sy: number; ex: number; ey: number },
+    forcedKind?: EnemyKind,
+  ): void {
+    const base = forcedKind ? ENEMY_KINDS[forcedKind] : this.pickEnemyStats();
+    const stats = this.scaleEnemyStats(base);
+    const enemy = this.add.rectangle(patrol.sx, patrol.sy, stats.size, stats.size, stats.color);
     enemy.setData('route', patrol);
     enemy.setData('target', { x: patrol.ex, y: patrol.ey });
     enemy.setData('lastShot', 0);
-    enemy.setData('hp', ENEMY_HP);
+    enemy.setData('hp', stats.hp);
+    enemy.setData('speed', stats.speed);
+    enemy.setData('damage', stats.damage);
+    enemy.setData('fireCooldownMultiplier', stats.fireCooldownMultiplier);
+    enemy.setData('bulletSpeed', stats.bulletSpeed);
+    enemy.setData('pellets', stats.pellets);
+    enemy.setData('spreadRad', stats.spreadRad);
+    enemy.setData('bulletColor', stats.bulletColor);
+    enemy.setData('baseColor', stats.color);
     this.enemyGroup.add(enemy);
     this.enemiesTotal += 1;
+  }
+
+  /** Сложность масштабирует HP, урон и скорость, но не тип оружия. */
+  private scaleEnemyStats(stats: EnemyStats): EnemyStats {
+    const diff = this.difficulty;
+    return {
+      ...stats,
+      hp: Math.max(1, Math.round(stats.hp * diff.enemyHp)),
+      damage: Math.max(1, Math.round(stats.damage * diff.enemyDamage)),
+      speed: stats.speed * diff.enemySpeed,
+    };
+  }
+
+  /** Чем дальше миссия, тем чаще встречаются тяжёлые противники. */
+  private pickEnemyStats(): EnemyStats {
+    const roll = Math.random();
+    const heavyChance = this.missionIndex >= 3
+      ? Math.min(0.08 + this.missionIndex * 0.03, 0.35)
+      : 0;
+
+    if (roll < heavyChance) return ENEMY_KINDS.heavy;
+    if (roll < heavyChance + 0.35) return ENEMY_KINDS.scout;
+    return ENEMY_KINDS.soldier;
+  }
+
+  private createBoss(spawn: { x: number; y: number }): void {
+    const stats = this.scaleEnemyStats(ENEMY_KINDS.boss);
+    const enemy = this.add.rectangle(spawn.x, spawn.y, stats.size, stats.size, stats.color);
+    enemy.setData('route', { sx: spawn.x, sy: spawn.y, ex: spawn.x, ey: spawn.y });
+    enemy.setData('target', { x: spawn.x, y: spawn.y });
+    enemy.setData('lastShot', 0);
+    enemy.setData('hp', stats.hp);
+    enemy.setData('speed', stats.speed);
+    enemy.setData('damage', stats.damage);
+    enemy.setData('fireCooldownMultiplier', stats.fireCooldownMultiplier);
+    enemy.setData('bulletSpeed', stats.bulletSpeed);
+    enemy.setData('pellets', stats.pellets);
+    enemy.setData('spreadRad', stats.spreadRad);
+    enemy.setData('bulletColor', stats.bulletColor);
+    enemy.setData('baseColor', stats.color);
+    enemy.setData('isBoss', true);
+    enemy.setData('summoned', false);
+    this.enemyGroup.add(enemy);
+    this.enemiesTotal += 1;
+
+    this.boss = enemy;
+    this.bossMaxHp = stats.hp;
+    this.bossHp = stats.hp;
+    this.bossDefeated = false;
+    this.createBossHud();
+  }
+
+  private createBossHud(): void {
+    const cx = this.scale.width / 2;
+    const background = this.add
+      .rectangle(cx, 42, 440, 24, 0x0b1220, 0.92)
+      .setStrokeStyle(1, 0x7c3aed)
+      .setScrollFactor(0)
+      .setDepth(18);
+    this.bossHpFill = this.add
+      .rectangle(cx - 210, 42, 420, 14, 0xef4444)
+      .setOrigin(0, 0.5)
+      .setScrollFactor(0)
+      .setDepth(19);
+    this.bossHpLabel = this.add
+      .text(cx, 42, '', {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#ffffff',
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(20);
+
+    this.bossHud = [background, this.bossHpFill, this.bossHpLabel];
+    this.updateBossHud();
+  }
+
+  private updateBossHud(): void {
+    if (!this.bossHpFill || !this.bossHpLabel) return;
+    const ratio = this.bossMaxHp > 0
+      ? Phaser.Math.Clamp(this.bossHp / this.bossMaxHp, 0, 1)
+      : 0;
+    this.bossHpFill.setScale(ratio, 1);
+    this.bossHpLabel.setText(
+      `КОМАНДИР  ${Math.max(0, this.bossHp)} / ${this.bossMaxHp}`,
+    );
+  }
+
+  private hideBossHud(): void {
+    this.bossHud.forEach((object) => object.destroy());
+    this.bossHud = [];
+    this.bossHpFill = undefined;
+    this.bossHpLabel = undefined;
+  }
+
+  /** На половине HP командир вызывает двух разведчиков. */
+  private summonBossGuards(boss: Phaser.GameObjects.Rectangle): void {
+    for (let i = 0; i < 2; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      let x = boss.x + Math.cos(angle) * 60;
+      let y = boss.y + Math.sin(angle) * 60;
+      if (this.pointInWall(x, y)) {
+        x = boss.x;
+        y = boss.y;
+      }
+      this.createEnemy({ sx: x, sy: y, ex: x, ey: y }, 'scout');
+    }
+
+    this.showToast('Командир вызвал подкрепление!');
+    this.cameras.main.shake(220, 0.006);
   }
 
   private updateEnemies(time: number): void {
@@ -1067,55 +1986,225 @@ export class GameScene extends Phaser.Scene {
       const body = enemy.body as Phaser.Physics.Arcade.Body;
       const route = enemy.getData('route') as { sx: number; sy: number; ex: number; ey: number };
       const target = enemy.getData('target') as { x: number; y: number };
-
-      // Патруль по прямой туда-обратно
-      const distToTarget = Phaser.Math.Distance.Between(enemy.x, enemy.y, target.x, target.y);
-      if (distToTarget < 10) {
-        const goingToEnd = target.x === route.ex && target.y === route.ey;
-        enemy.setData('target', goingToEnd ? { x: route.sx, y: route.sy } : { x: route.ex, y: route.ey });
-        body.setVelocity(0, 0);
-      } else {
-        const angle = Math.atan2(target.y - enemy.y, target.x - enemy.x);
-        const speed = ENEMY_SPEED * phase.enemySpeedMultiplier;
-        body.setVelocity(Math.cos(angle) * speed, Math.sin(angle) * speed);
-      }
-
-      // Стрельба по игроку: рядом и есть прямая видимость
+      const isBoss = enemy.getData('isBoss') === true;
       const distToPlayer = Phaser.Math.Distance.Between(
         enemy.x,
         enemy.y,
         this.player.x,
         this.player.y,
       );
-      if (
-        distToPlayer <= phase.enemyAggroRange &&
-        this.canSee(enemy.x, enemy.y, this.player.x, this.player.y) &&
-        time - (enemy.getData('lastShot') as number) >= phase.enemyFireCooldownMs
-      ) {
+      const bossSeesPlayer =
+        isBoss && distToPlayer < 700 && this.canSee(enemy.x, enemy.y, this.player.x, this.player.y);
+
+      // Босс преследует игрока, остальные патрулируют по прямой
+      if (bossSeesPlayer) {
         const angle = Math.atan2(this.player.y - enemy.y, this.player.x - enemy.x);
-        this.spawnBullet(enemy.x, enemy.y, angle, ENEMY_BULLET_SPEED, false);
-        enemy.setData('lastShot', time);
+        const speed = (enemy.getData('speed') as number) * phase.enemySpeedMultiplier;
+        body.setVelocity(Math.cos(angle) * speed, Math.sin(angle) * speed);
+      } else {
+        const distToTarget = Phaser.Math.Distance.Between(enemy.x, enemy.y, target.x, target.y);
+        if (distToTarget < 10) {
+          const goingToEnd = target.x === route.ex && target.y === route.ey;
+          enemy.setData(
+            'target',
+            goingToEnd ? { x: route.sx, y: route.sy } : { x: route.ex, y: route.ey },
+          );
+          body.setVelocity(0, 0);
+        } else {
+          const angle = Math.atan2(target.y - enemy.y, target.x - enemy.x);
+          const speed = (enemy.getData('speed') as number) * phase.enemySpeedMultiplier;
+          body.setVelocity(Math.cos(angle) * speed, Math.sin(angle) * speed);
+        }
+      }
+
+      // Стрельба по ближайшей видимой цели: игрок или заложник
+      const cooldown =
+        phase.enemyFireCooldownMs *
+        (enemy.getData('fireCooldownMultiplier') as number);
+      if (time - (enemy.getData('lastShot') as number) >= cooldown) {
+        const shotTarget = this.pickEnemyTarget(enemy, phase);
+        if (shotTarget) {
+          const angle = Math.atan2(shotTarget.y - enemy.y, shotTarget.x - enemy.x);
+          const pellets = enemy.getData('pellets') as number;
+          const spread = enemy.getData('spreadRad') as number;
+          const bulletSpeed = enemy.getData('bulletSpeed') as number;
+          const damage = enemy.getData('damage') as number;
+          const bulletColor = enemy.getData('bulletColor') as number;
+
+          for (let i = 0; i < pellets; i++) {
+            const offset = (i - (pellets - 1) / 2) * spread;
+            this.spawnBullet(
+              enemy.x,
+              enemy.y,
+              angle + offset,
+              bulletSpeed,
+              false,
+              damage,
+              bulletColor,
+            );
+          }
+          enemy.setData('lastShot', time);
+        }
       }
     }
   }
 
+  /**
+   * Враги стреляют в игрока или в заложников. Спасённые заложники
+   * под угрозой всегда, остальные — после перехода в фазу тревоги.
+   */
+  private pickEnemyTarget(
+    enemy: Phaser.GameObjects.Rectangle,
+    phase: Phase,
+  ): { x: number; y: number } | null {
+    const candidates: Array<{ x: number; y: number; weight: number }> = [
+      { x: this.player.x, y: this.player.y, weight: 1 },
+    ];
+
+    for (const hostage of this.hostages) {
+      if (!hostage.rescued && this.phaseIndex === 0) continue;
+      candidates.push({ x: hostage.sprite.x, y: hostage.sprite.y, weight: 1.15 });
+    }
+
+    let best: { x: number; y: number } | null = null;
+    let bestScore = Infinity;
+
+    const aggroRange = enemy.getData('isBoss') === true
+      ? Math.max(phase.enemyAggroRange, 700)
+      : phase.enemyAggroRange;
+
+    for (const candidate of candidates) {
+      const dist = Phaser.Math.Distance.Between(enemy.x, enemy.y, candidate.x, candidate.y);
+      if (dist > aggroRange) continue;
+      if (!this.canSee(enemy.x, enemy.y, candidate.x, candidate.y)) continue;
+
+      const score = dist * candidate.weight;
+      if (score < bestScore) {
+        bestScore = score;
+        best = { x: candidate.x, y: candidate.y };
+      }
+    }
+
+    return best;
+  }
+
+  /** Запоминаем путь игрока: заложники идут по нему, а не сквозь стены. */
+  private updateTrail(): void {
+    const last = this.trail[this.trail.length - 1];
+    if (
+      last &&
+      Phaser.Math.Distance.Between(last.x, last.y, this.player.x, this.player.y) < TRAIL_STEP
+    ) {
+      return;
+    }
+
+    this.trail.push({ x: this.player.x, y: this.player.y });
+    if (this.trail.length > TRAIL_MAX_POINTS) this.trail.shift();
+  }
+
+  /** Точка на следе игрока на заданном расстоянии позади него. */
+  private trailPointAtDistance(distance: number): { x: number; y: number } | null {
+    if (this.trail.length === 0) return null;
+
+    let remaining = distance;
+    for (let i = this.trail.length - 1; i > 0; i--) {
+      const current = this.trail[i];
+      const previous = this.trail[i - 1];
+      const segment = Phaser.Math.Distance.Between(
+        current.x,
+        current.y,
+        previous.x,
+        previous.y,
+      );
+      if (segment < 0.001) continue;
+
+      if (remaining <= segment) {
+        const t = remaining / segment;
+        return {
+          x: current.x + (previous.x - current.x) * t,
+          y: current.y + (previous.y - current.y) * t,
+        };
+      }
+      remaining -= segment;
+    }
+
+    return this.trail[0];
+  }
+
+  /**
+   * Спасённые заложники идут цепочкой по следу игрока. Поэтому они
+   * проходят те же двери и не трутся о стены, даже если игрок убежал.
+   */
   private updateHostages(): void {
+    let followerIndex = 0;
+
     for (const hostage of this.hostages) {
       if (!hostage.rescued) continue;
+
       const body = hostage.sprite.body as Phaser.Physics.Arcade.Body;
-      const distToPlayer = Phaser.Math.Distance.Between(
+      const followDistance = HOSTAGE_FOLLOW_DISTANCE + followerIndex * HOSTAGE_SPACING;
+      followerIndex += 1;
+
+      // В зоне эвакуации заложники идут прямо к игроку, чтобы не топтаться у края
+      const target = this.evacRect.contains(this.player.x, this.player.y)
+        ? { x: this.player.x, y: this.player.y }
+        : this.trailPointAtDistance(followDistance) ?? {
+            x: this.player.x,
+            y: this.player.y,
+          };
+      const dist = Phaser.Math.Distance.Between(
         hostage.sprite.x,
         hostage.sprite.y,
-        this.player.x,
-        this.player.y,
+        target.x,
+        target.y,
       );
 
-      if (distToPlayer > HOSTAGE_FOLLOW_DISTANCE) {
-        const angle = Math.atan2(this.player.y - hostage.sprite.y, this.player.x - hostage.sprite.x);
-        body.setVelocity(Math.cos(angle) * HOSTAGE_FOLLOW_SPEED, Math.sin(angle) * HOSTAGE_FOLLOW_SPEED);
+      if (dist > 8) {
+        const speed = dist > 260 ? HOSTAGE_FOLLOW_SPEED * 1.4 : HOSTAGE_FOLLOW_SPEED;
+        const angle = Math.atan2(target.y - hostage.sprite.y, target.x - hostage.sprite.x);
+        body.setVelocity(Math.cos(angle) * speed, Math.sin(angle) * speed);
       } else {
         body.setVelocity(0, 0);
       }
+    }
+  }
+
+  /** Миссия «Изъятие»: подбор дела и перенос его к эвакуации. */
+  private updateCase(): void {
+    if (this.contract.type !== 'extract') return;
+
+    if (this.casePicked) {
+      this.caseCarrier
+        ?.setPosition(this.player.x, this.player.y - 30)
+        .setVisible(true);
+      return;
+    }
+
+    if (!this.caseSprite) return;
+
+    const dist = Phaser.Math.Distance.Between(
+      this.caseSprite.x,
+      this.caseSprite.y,
+      this.player.x,
+      this.player.y,
+    );
+    if (dist > HOSTAGE_PICKUP_RADIUS) return;
+
+    this.pickupHint
+      .setText('E — забрать дело')
+      .setPosition(this.caseSprite.x, this.caseSprite.y - 30)
+      .setVisible(true);
+
+    if (this.interactPressed()) {
+      this.casePicked = true;
+      this.caseSprite.destroy();
+      this.caseSprite = undefined;
+      this.caseLabel?.destroy();
+      this.caseLabel = undefined;
+      this.pickupHint.setVisible(false);
+      this.showFloatingText(this.player.x, this.player.y, 'Дело у вас');
+      playPickup();
+      this.showToast('Дело у вас — уходите к эвакуации');
     }
   }
 
@@ -1135,6 +2224,7 @@ export class GameScene extends Phaser.Scene {
       const healed = Math.min(MEDKIT_HEAL, this.maxHp - this.hp);
       this.hp += healed;
       this.showFloatingText(medkit.sprite.x, medkit.sprite.y, `+${healed} HP`);
+      playPickup();
 
       medkit.sprite.destroy();
       medkit.label.destroy();
@@ -1142,13 +2232,13 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  private showFloatingText(x: number, y: number, message: string): void {
+  private showFloatingText(x: number, y: number, message: string, color = '#86efac'): void {
     const text = this.add
       .text(x, y - 20, message, {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '16px',
         fontStyle: 'bold',
-        color: '#86efac',
+        color,
       })
       .setOrigin(0.5)
       .setDepth(12);
@@ -1181,11 +2271,15 @@ export class GameScene extends Phaser.Scene {
     }
 
     if (nearest) {
-      this.pickupHint.setPosition(nearest.sprite.x, nearest.sprite.y - HOSTAGE_SIZE - 6);
-      this.pickupHint.setVisible(true);
-      if (Phaser.Input.Keyboard.JustDown(this.rescueKey)) {
+      this.pickupHint
+        .setText('E — забрать заложника')
+        .setPosition(nearest.sprite.x, nearest.sprite.y - HOSTAGE_SIZE - 6)
+        .setVisible(true);
+      if (this.interactPressed()) {
         nearest.rescued = true;
         nearest.sprite.setFillStyle(HOSTAGE_RESCUED_COLOR);
+        this.showFloatingText(nearest.sprite.x, nearest.sprite.y, 'Спасён!');
+        playPickup();
       }
     } else {
       this.pickupHint.setVisible(false);
@@ -1213,19 +2307,41 @@ export class GameScene extends Phaser.Scene {
         for (const enemy of this.enemyGroup.getChildren() as Phaser.GameObjects.Rectangle[]) {
           if (
             Phaser.Math.Distance.Between(sprite.x, sprite.y, enemy.x, enemy.y) <
-            ENEMY_SIZE / 2 + BULLET_RADIUS
+            enemy.width / 2 + BULLET_RADIUS
           ) {
             this.damageEnemy(enemy);
             hit = true;
             break;
           }
         }
-      } else if (
-        Phaser.Math.Distance.Between(sprite.x, sprite.y, this.player.x, this.player.y) <
-        PLAYER_SIZE / 2 + BULLET_RADIUS
-      ) {
-        this.damagePlayer();
-        hit = true;
+      } else {
+        let hitHostage = false;
+
+        for (const hostage of this.hostages) {
+          if (
+            Phaser.Math.Distance.Between(
+              sprite.x,
+              sprite.y,
+              hostage.sprite.x,
+              hostage.sprite.y,
+            ) <
+            HOSTAGE_SIZE + BULLET_RADIUS
+          ) {
+            this.damageHostage(hostage, bullet.damage);
+            hit = true;
+            hitHostage = true;
+            break;
+          }
+        }
+
+        if (
+          !hitHostage &&
+          Phaser.Math.Distance.Between(sprite.x, sprite.y, this.player.x, this.player.y) <
+            PLAYER_SIZE / 2 + BULLET_RADIUS
+        ) {
+          this.damagePlayer(bullet.damage);
+          hit = true;
+        }
       }
 
       if (hit) {
@@ -1238,28 +2354,103 @@ export class GameScene extends Phaser.Scene {
   private damageEnemy(enemy: Phaser.GameObjects.Rectangle): void {
     const hp = (enemy.getData('hp') as number) - this.playerDamage();
     enemy.setData('hp', hp);
+    const isBoss = enemy.getData('isBoss') === true;
+
+    if (isBoss) {
+      this.bossHp = Math.max(0, hp);
+      this.updateBossHud();
+      if (hp > 0 && hp <= this.bossMaxHp / 2 && !enemy.getData('summoned')) {
+        enemy.setData('summoned', true);
+        this.summonBossGuards(enemy);
+      }
+    }
 
     if (hp <= 0) {
+      const x = enemy.x;
+      const y = enemy.y;
+      const color = enemy.getData('baseColor') as number;
+      const size = enemy.width;
       enemy.destroy();
       this.enemiesKilled += 1;
-      this.addMoney(ECONOMY.enemyReward);
+      this.registerKill(x, y);
+      this.spawnDeathBurst(x, y, color, size);
+      this.cameras.main.shake(120, 0.003);
+      playKill();
+
+      if (isBoss) {
+        this.bossDefeated = true;
+        this.boss = undefined;
+        this.hideBossHud();
+        this.addMoney(BOSS_REWARD);
+        this.showToast('Командир уничтожен');
+        this.cameras.main.flash(240, 120, 80, 200);
+      }
       return;
     }
 
     // Вспышка при попадании, но враг ещё жив
     enemy.setFillStyle(0xffffff);
     this.time.delayedCall(90, () => {
-      if (enemy.active) enemy.setFillStyle(ENEMY_COLOR);
+      if (enemy.active) {
+        enemy.setFillStyle(enemy.getData('baseColor') as number);
+      }
     });
   }
 
-  private damagePlayer(): void {
+  /** Короткий разлёт осколков при уничтожении врага. */
+  private spawnDeathBurst(x: number, y: number, color: number, size: number): void {
+    const pieces = 4 + Math.round(size / 12);
+
+    for (let i = 0; i < pieces; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const distance = 14 + Math.random() * 26;
+      const piece = this.add
+        .circle(x, y, 2 + Math.random() * 3, color, 0.9)
+        .setDepth(7);
+
+      this.tweens.add({
+        targets: piece,
+        x: x + Math.cos(angle) * distance,
+        y: y + Math.sin(angle) * distance,
+        alpha: 0,
+        duration: 240 + Math.random() * 180,
+        onComplete: () => piece.destroy(),
+      });
+    }
+  }
+
+  /** Множитель за серию убийств без полученного урона: ×1 … ×3. */
+  private comboMultiplier(): number {
+    const steps = Phaser.Math.Clamp(this.combo - 1, 0, COMBO_MAX_STEPS);
+    return 1 + steps * 0.5;
+  }
+
+  private registerKill(x: number, y: number): void {
+    this.combo = this.time.now <= this.comboExpiresAt ? this.combo + 1 : 1;
+    this.comboExpiresAt = this.time.now + COMBO_WINDOW_MS;
+
+    const multiplier = this.comboMultiplier();
+    const reward = Math.round(ECONOMY.enemyReward * multiplier);
+    this.addMoney(reward);
+
+    if (this.combo > 1) {
+      const label = multiplier.toFixed(1).replace('.0', '');
+      this.showFloatingText(x, y, `×${label}  +${reward}₽`);
+    }
+  }
+
+  private damagePlayer(damage = ENEMY_DAMAGE): void {
     if (this.time.now < this.invulnUntil) return;
 
-    this.hp -= ENEMY_DAMAGE;
+    this.hp -= damage;
+    this.combo = 0;
+    this.comboExpiresAt = 0;
     this.invulnUntil = this.time.now + PLAYER_INVULN_MS;
     this.player.setFillStyle(0xff0000);
     this.time.delayedCall(120, () => this.player.setFillStyle(PLAYER_COLOR));
+    playHit();
+    this.cameras.main.shake(160, 0.008);
+    this.cameras.main.flash(90, 90, 0, 0);
 
     if (this.hp <= 0) {
       this.hp = 0;
@@ -1267,7 +2458,47 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
+  private damageHostage(hostage: Hostage, damage = ENEMY_DAMAGE): void {
+    if (!hostage.sprite.active) return;
+
+    hostage.hp -= damage;
+    if (hostage.hp > 0) {
+      hostage.sprite.setFillStyle(0xffffff);
+      this.time.delayedCall(90, () => {
+        if (hostage.sprite.active) {
+          hostage.sprite.setFillStyle(hostage.rescued ? HOSTAGE_RESCUED_COLOR : HOSTAGE_COLOR);
+        }
+      });
+      playHit();
+      return;
+    }
+
+    const x = hostage.sprite.x;
+    const y = hostage.sprite.y;
+    hostage.sprite.destroy();
+
+    const index = this.hostages.indexOf(hostage);
+    if (index >= 0) this.hostages.splice(index, 1);
+
+    this.hostageDeaths += 1;
+    this.applyHostagePenalty(x, y);
+  }
+
+  /** Штраф за гибель заложника: деньги сразу, звёзды — в конце миссии. */
+  private applyHostagePenalty(x: number, y: number): void {
+    this.wallet = Math.max(0, this.wallet - HOSTAGE_DEATH_FINE);
+    this.moneyEarned = Math.max(0, this.moneyEarned - HOSTAGE_DEATH_FINE);
+    this.writeNumber(WALLET_KEY, this.wallet);
+
+    this.showFloatingText(x, y, `−${HOSTAGE_DEATH_FINE}₽`, '#f87171');
+    this.showToast(`Заложник погиб: штраф ${HOSTAGE_DEATH_FINE}₽`);
+    playHostageDown();
+    this.cameras.main.flash(160, 120, 0, 0);
+  }
+
   private checkEvacuation(): void {
+    if (this.gameOver) return;
+
     for (let i = this.hostages.length - 1; i >= 0; i--) {
       const hostage = this.hostages[i];
       if (!hostage.rescued) continue;
@@ -1276,60 +2507,343 @@ export class GameScene extends Phaser.Scene {
         this.hostages.splice(i, 1);
         this.hostagesEvacuated += 1;
         this.addMoney(ECONOMY.hostageReward);
+        this.showFloatingText(
+          this.player.x,
+          this.player.y,
+          `+${ECONOMY.hostageReward}₽`,
+        );
       }
     }
+  }
 
-    if (this.hostagesEvacuated >= this.generated.hostageSpawns.length) {
+  /** Цель контракта и условия поражения. */
+  private checkMissionObjective(): void {
+    if (this.gameOver) return;
+
+    if (this.contract.type === 'boss') {
+      if (this.bossDefeated) this.endGame('win');
+      return;
+    }
+
+    if (this.contract.type === 'rescue') {
+      if (this.hostages.length > 0) return;
+      if (this.hostagesEvacuated > 0) {
+        // Кто-то спасён: миссия выполнена, но потери снижают звёзды и деньги.
+        this.endGame('win');
+      } else {
+        this.endGame('defeat', 'Все заложники погибли — операция провалена.');
+      }
+      return;
+    }
+
+    if (this.contract.type === 'eliminate') {
+      if (this.enemiesKilled >= this.enemiesTotal) this.endGame('win');
+      return;
+    }
+
+    if (this.casePicked && this.evacRect.contains(this.player.x, this.player.y)) {
       this.endGame('win');
     }
   }
 
-  private endGame(result: 'win' | 'defeat'): void {
+  private endGame(result: 'win' | 'defeat', reason?: string): void {
     this.gameOver = true;
     this.playerBody.setVelocity(0, 0);
     this.pickupHint.setVisible(false);
+    this.goalPointer.setVisible(false);
+    this.caseCarrier?.setVisible(false);
+    this.hideBossHud();
+    this.setTouchControlsVisible(false);
+    this.touchFire = false;
+    this.touchMove = { x: 0, y: 0 };
+
+    const stars = this.starsFor(result);
+    this.stats.playMs += this.missionElapsedMs();
+    this.missionStartedAt = 0;
+    this.writeStats();
+
+    let speedBonus = 0;
+    let winBonus = 0;
+    if (result === 'win') {
+      speedBonus = Math.floor(this.missionTimeLeftMs() / 1000) * SPEED_BONUS_PER_SECOND;
+      if (speedBonus > 0) this.addMoney(speedBonus);
+      winBonus = this.contract.winBonus;
+      if (winBonus > 0) this.addMoney(winBonus);
+      this.totalStars += stars;
+      this.writeNumber(TOTAL_STARS_KEY, this.totalStars);
+      playWin();
+      this.cameras.main.flash(220, 40, 180, 90);
+    } else {
+      playLose();
+      this.cameras.main.shake(260, 0.01);
+    }
 
     if (this.moneyEarned > this.bestRun) {
       this.bestRun = this.moneyEarned;
       this.writeNumber(BEST_RUN_KEY, this.bestRun);
     }
 
-    const title = result === 'win' ? 'ПОБЕДА!' : 'ПОРАЖЕНИЕ';
+    const title = result === 'win' ? 'ОПЕРАЦИЯ ЗАВЕРШЕНА' : 'ОПЕРАЦИЯ ПРОВАЛЕНА';
+    const starLine = '★'.repeat(stars) + '☆'.repeat(3 - stars);
+    const bonusParts = [`скорость +${speedBonus}₽`];
+    if (winBonus > 0) bonusParts.push(`контракт +${winBonus}₽`);
     const subtitle =
       result === 'win'
-        ? `Все заложники эвакуированы. Заработано ${this.moneyEarned}₽.`
-        : `Оперативник выбыл. Заработано ${this.moneyEarned}₽.`;
+        ? `${this.contract.name}: задача выполнена. Заработано ${this.moneyEarned}₽ (${bonusParts.join(', ')}).`
+        : reason ?? `${this.contract.name}: задача провалена. Заработано ${this.moneyEarned}₽.`;
+    const hint = this.nextStarHint(result, stars);
+    const deathLine =
+      this.hostageDeaths > 0
+        ? `Погибли заложники: ${this.hostageDeaths} · штраф ${this.hostageDeaths * HOSTAGE_DEATH_FINE}₽`
+        : '';
     const cx = this.scale.width / 2;
     const cy = this.scale.height / 2;
 
     this.add
-      .rectangle(cx, cy, this.scale.width, this.scale.height, 0x000000, 0.7)
+      .rectangle(cx, cy, this.scale.width, this.scale.height, 0x000000, 0.72)
       .setScrollFactor(0)
       .setDepth(20);
     this.add
-      .text(cx, cy - 20, title, {
+      .text(cx, cy - 96, title, {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '48px',
+        fontSize: '40px',
+        fontStyle: 'bold',
         color: '#ffffff',
       })
       .setOrigin(0.5)
       .setScrollFactor(0)
       .setDepth(21);
     this.add
-      .text(cx, cy + 30, `${subtitle} Рекорд миссии: ${this.bestRun}₽. Нажми R.`, {
+      .text(cx, cy - 42, starLine, {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '18px',
-        color: '#cbd5e1',
+        fontSize: '34px',
+        color: '#facc15',
       })
       .setOrigin(0.5)
       .setScrollFactor(0)
       .setDepth(21);
+    this.add
+      .text(cx, cy + 12, subtitle, {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '18px',
+        color: '#cbd5e1',
+        align: 'center',
+        wordWrap: { width: 760 },
+      })
+      .setOrigin(0.5, 0)
+      .setScrollFactor(0)
+      .setDepth(21);
+    this.add
+      .text(cx, cy + 62, hint, {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '16px',
+        color: '#fca5a5',
+        align: 'center',
+        wordWrap: { width: 760 },
+      })
+      .setOrigin(0.5, 0)
+      .setScrollFactor(0)
+      .setDepth(21);
+    if (deathLine) {
+      this.add
+        .text(cx, cy + 108, deathLine, {
+          fontFamily: 'system-ui, sans-serif',
+          fontSize: '15px',
+          color: '#f87171',
+          align: 'center',
+          wordWrap: { width: 760 },
+        })
+        .setOrigin(0.5, 0)
+        .setScrollFactor(0)
+        .setDepth(21);
+    }
+    this.add
+      .text(cx, cy + 148, `Всего звёзд: ${this.totalStars}★   ·   Рекорд миссии: ${this.bestRun}₽`, {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '15px',
+        color: '#94a3b8',
+      })
+      .setOrigin(0.5, 0)
+      .setScrollFactor(0)
+      .setDepth(21);
+    this.add
+      .text(cx, cy + 180, 'ПРОБЕЛ — следующая миссия · R — заново · M — в магазин', {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '16px',
+        fontStyle: 'bold',
+        color: '#4ade80',
+      })
+      .setOrigin(0.5, 0)
+      .setScrollFactor(0)
+      .setDepth(21);
+
+    // Дублируем действия кнопками: на телефоне клавиатуры нет.
+    const actions = this.add.container(0, 0).setScrollFactor(0).setDepth(22);
+    this.addOverlayButton(actions, cx - 230, cy + 230, 'ЗАНОВО', () => this.restartMission());
+    this.addOverlayButton(actions, cx, cy + 230, 'СЛЕДУЮЩАЯ', () => this.advanceMission());
+    this.addOverlayButton(actions, cx + 230, cy + 230, 'В МАГАЗИН', () => this.openShop());
+  }
+
+  private nextStarHint(result: 'win' | 'defeat', stars: number): string {
+    if (this.hostageDeaths > 0) {
+      return `Погибли заложники: ${this.hostageDeaths}. Каждый снимает звезду и ${HOSTAGE_DEATH_FINE}₽.`;
+    }
+    if (result !== 'win') {
+      return 'Подсказка: не стой на линии огня — за сохранённое HP и скорость дают звёзды.';
+    }
+    if (stars >= 3) return 'Максимум звёзд! Следующая миссия будет сложнее.';
+    if (this.missionTimeLeftMs() <= 0) return 'До второй звезды: уложись в лимит времени.';
+    return 'До третьей звезды: сохрани больше HP.';
   }
 
   private addMoney(amount: number): void {
-    this.wallet += amount;
-    this.moneyEarned += amount;
+    const scaled = Math.max(0, Math.round(amount * this.difficulty.rewardMultiplier));
+    this.wallet += scaled;
+    this.moneyEarned += scaled;
     this.writeNumber(WALLET_KEY, this.wallet);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Время, звёзды, указатель цели и метрики
+  // ---------------------------------------------------------------------------
+
+  private missionElapsedMs(): number {
+    return this.missionStartedAt > 0 ? Math.max(0, this.time.now - this.missionStartedAt) : 0;
+  }
+
+  private missionTimeLeftMs(): number {
+    return Math.max(0, this.contract.timeLimitMs - this.missionElapsedMs());
+  }
+
+  private formatTime(ms: number): string {
+    const totalSeconds = Math.ceil(ms / 1000);
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${minutes}:${String(seconds).padStart(2, '0')}`;
+  }
+
+  /** 1 звезда за победу, ещё по одной за скорость и сохранённое HP, минус погибшие. */
+  private starsFor(result: 'win' | 'defeat'): number {
+    if (result !== 'win') return 0;
+    let stars = 1;
+    if (this.missionTimeLeftMs() > 0) stars += 1;
+    if (this.hp >= this.maxHp * STAR_HP_RATIO) stars += 1;
+    return Math.max(0, stars - this.hostageDeaths);
+  }
+
+  /** Куда вести игрока: зависит от типа контракта. */
+  private goalTarget(): { x: number; y: number } | null {
+    if (this.contract.type === 'boss') {
+      return this.boss ? { x: this.boss.x, y: this.boss.y } : null;
+    }
+
+    if (this.contract.type === 'extract') {
+      if (!this.casePicked && this.caseSprite) {
+        return { x: this.caseSprite.x, y: this.caseSprite.y };
+      }
+      return { x: this.evacRect.centerX, y: this.evacRect.centerY };
+    }
+
+    if (this.contract.type === 'eliminate') {
+      let nearestEnemy: { x: number; y: number } | null = null;
+      let bestEnemyDist = Infinity;
+      for (const enemy of this.enemyGroup.getChildren() as Phaser.GameObjects.Rectangle[]) {
+        const dist = Phaser.Math.Distance.Between(
+          enemy.x,
+          enemy.y,
+          this.player.x,
+          this.player.y,
+        );
+        if (dist < bestEnemyDist) {
+          bestEnemyDist = dist;
+          nearestEnemy = { x: enemy.x, y: enemy.y };
+        }
+      }
+      return nearestEnemy;
+    }
+
+    if (this.hostages.some((hostage) => hostage.rescued)) {
+      return { x: this.evacRect.centerX, y: this.evacRect.centerY };
+    }
+
+    let nearest: Hostage | null = null;
+    let bestDist = Infinity;
+    for (const hostage of this.hostages) {
+      if (hostage.rescued) continue;
+      const dist = Phaser.Math.Distance.Between(
+        hostage.sprite.x,
+        hostage.sprite.y,
+        this.player.x,
+        this.player.y,
+      );
+      if (dist < bestDist) {
+        nearest = hostage;
+        bestDist = dist;
+      }
+    }
+
+    return nearest ? { x: nearest.sprite.x, y: nearest.sprite.y } : null;
+  }
+
+  /** Стрелка у края экрана: подсказывает цель, если она вне кадра. */
+  private updateGoalPointer(): void {
+    const target = this.goalTarget();
+    if (!target) {
+      this.goalPointer.setVisible(false);
+      return;
+    }
+
+    const camera = this.cameras.main;
+    const screenX = target.x - camera.scrollX;
+    const screenY = target.y - camera.scrollY;
+    const onScreen =
+      screenX > GOAL_POINTER_MARGIN &&
+      screenX < camera.width - GOAL_POINTER_MARGIN &&
+      screenY > GOAL_POINTER_MARGIN + 70 &&
+      screenY < camera.height - GOAL_POINTER_MARGIN;
+
+    if (onScreen) {
+      this.goalPointer.setVisible(false);
+      return;
+    }
+
+    const cx = camera.width / 2;
+    const cy = camera.height / 2;
+    const angle = Math.atan2(screenY - cy, screenX - cx);
+    const dx = Math.cos(angle);
+    const dy = Math.sin(angle);
+    const halfW = camera.width / 2 - GOAL_POINTER_MARGIN;
+    const halfH = camera.height / 2 - GOAL_POINTER_MARGIN;
+    const distance = Math.min(
+      halfW / Math.max(Math.abs(dx), 0.0001),
+      halfH / Math.max(Math.abs(dy), 0.0001),
+    );
+
+    this.goalPointer
+      .setPosition(cx + dx * distance, cy + dy * distance)
+      .setRotation(angle)
+      .setVisible(true);
+  }
+
+  private readStats(): { runs: number; playMs: number } {
+    try {
+      const raw = window.localStorage.getItem(STATS_KEY);
+      const parsed: unknown = raw ? JSON.parse(raw) : null;
+      if (parsed && typeof parsed === 'object') {
+        const data = parsed as { runs?: unknown; playMs?: unknown };
+        return {
+          runs: typeof data.runs === 'number' && Number.isFinite(data.runs) ? data.runs : 0,
+          playMs: typeof data.playMs === 'number' && Number.isFinite(data.playMs) ? data.playMs : 0,
+        };
+      }
+    } catch {
+      // Битые данные не должны ломать игру.
+    }
+    return { runs: 0, playMs: 0 };
+  }
+
+  private writeStats(): void {
+    this.writeString(STATS_KEY, JSON.stringify(this.stats));
   }
 
   private readNumber(key: string, fallback: number): number {
@@ -1406,17 +2920,45 @@ export class GameScene extends Phaser.Scene {
     );
   }
 
+  /** Строка цели для HUD зависит от контракта. */
+  private objectiveLine(): string {
+    if (this.contract.type === 'boss') {
+      return `Цель: командир ${Math.max(0, this.bossHp)}/${this.bossMaxHp}`;
+    }
+    if (this.contract.type === 'eliminate') {
+      return `Цель: зачистка ${this.enemiesKilled}/${this.enemiesTotal}`;
+    }
+    if (this.contract.type === 'extract') {
+      const carried = this.casePicked ? 'дело у вас' : 'дело в здании';
+      return `Цель: ${carried} · заложники ${this.hostagesEvacuated}/${this.generated.hostageSpawns.length}`;
+    }
+    return `Цель: заложники ${this.hostagesEvacuated}/${this.generated.hostageSpawns.length}`;
+  }
+
   private updateHud(): void {
-    this.hudText.setText(
-      [
-        `Фаза: ${this.phase.name}`,
-        `HP: ${this.hp}/${this.maxHp}`,
-        `Заложники: ${this.hostagesEvacuated}/${this.generated.hostageSpawns.length}`,
-        `Враги: ${this.enemiesKilled}/${this.enemiesTotal}`,
-        `Кошелёк: ${this.wallet}₽ (+${this.moneyEarned})`,
-        `Оружие: ${this.currentWeapon().name} (Q)`,
-        `Автонаводка: ${this.autoAim ? 'ВКЛ' : 'ВЫКЛ'} (T)`,
-      ].join('\n'),
-    );
+    if (this.combo > 0 && this.time.now > this.comboExpiresAt) {
+      this.combo = 0;
+    }
+
+    const lines = [
+      `Миссия ${this.missionIndex} · ${this.contract.name} · ${this.difficulty.name} · Фаза: ${this.phase.name}`,
+      `Время: ${this.formatTime(this.missionTimeLeftMs())} / ${this.formatTime(this.contract.timeLimitMs)}`,
+      this.objectiveLine(),
+      `HP: ${this.hp}/${this.maxHp}`,
+      `Враги: ${this.enemiesKilled}/${this.enemiesTotal}`,
+      `Кошелёк: ${this.wallet}₽ (+${this.moneyEarned}) · ★ ${this.totalStars}`,
+      `Оружие: ${this.currentWeapon().name} (Q)`,
+      `Автонаводка: ${this.autoAim ? 'ВКЛ' : 'ВЫКЛ'} (T)`,
+    ];
+
+    if (this.hostageDeaths > 0) {
+      lines.push(`Погибли заложники: ${this.hostageDeaths}`);
+    }
+
+    if (this.combo > 1) {
+      lines.push(`Комбо: ×${this.comboMultiplier()} (${this.combo} подряд)`);
+    }
+
+    this.hudText.setText(lines.join('\n'));
   }
 }
