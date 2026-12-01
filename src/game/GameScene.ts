@@ -119,7 +119,7 @@ const ENEMY_KINDS: Record<EnemyKind, EnemyStats> = {
     kind: 'boss',
     size: 64,
     color: 0x7c3aed,
-    hp: 320,
+    hp: 700,
     speed: 52,
     damage: 35,
     fireCooldownMultiplier: 1.1,
@@ -200,6 +200,7 @@ const STATS_KEY = 'ron.stats';
 const DIFFICULTY_KEY = 'ron.difficulty';
 const LAST_RESULT_KEY = 'ron.lastResult';
 const LAST_END_AT_KEY = 'ron.lastEndAt';
+const BOSS_TIER_KEY = 'ron.bossKills';
 const MAX_MISSION = 12;
 const SPEED_BONUS_PER_SECOND = 3;
 const COMBO_WINDOW_MS = 4000;
@@ -344,6 +345,7 @@ export class GameScene extends Phaser.Scene {
   private boss?: Phaser.GameObjects.Rectangle;
   private bossHp = 0;
   private bossMaxHp = 0;
+  private bossKills = 0;
   private bossDefeated = false;
   private bossHpFill?: Phaser.GameObjects.Rectangle;
   private bossHpLabel?: Phaser.GameObjects.Text;
@@ -432,6 +434,7 @@ export class GameScene extends Phaser.Scene {
     this.bestRun = this.readNumber(BEST_RUN_KEY, 0);
     this.missionIndex = Phaser.Math.Clamp(this.readNumber(MISSION_KEY, 1), 1, MAX_MISSION);
     this.totalStars = this.readNumber(TOTAL_STARS_KEY, 0);
+    this.bossKills = this.readNumber(BOSS_TIER_KEY, 0);
     this.stats = this.readStats();
     this.upgradeLevels = {
       armor: this.readUpgradeLevel('armor'),
@@ -1330,10 +1333,10 @@ export class GameScene extends Phaser.Scene {
   /** Победа: следующая миссия и снова магазин для подготовки. */
   private advanceMission(): void {
     this.stopMissionClock();
-    if (this.missionIndex < MAX_MISSION) {
-      this.missionIndex += 1;
-      this.writeNumber(MISSION_KEY, this.missionIndex);
-    }
+    // После последней миссии серия начинается заново. Иначе номер застревает
+    // на MAX_MISSION, а так как 12 % 6 === 0, босс включался бы всегда.
+    this.missionIndex = this.missionIndex < MAX_MISSION ? this.missionIndex + 1 : 1;
+    this.writeNumber(MISSION_KEY, this.missionIndex);
     this.registry.set('ron.skipShop', false);
     this.scene.restart();
   }
@@ -1799,9 +1802,11 @@ export class GameScene extends Phaser.Scene {
   }
 
   private playerFireCooldownMs(): number {
-    return (
+    // Нижний предел не даёт скорострельности превратить ПП в лазер
+    return Math.max(
+      85,
       this.currentWeapon().cooldownMs *
-      (1 - this.upgradeLevels.fireRate * FIRE_RATE_PER_LEVEL)
+        (1 - this.upgradeLevels.fireRate * FIRE_RATE_PER_LEVEL),
     );
   }
 
@@ -2076,6 +2081,10 @@ export class GameScene extends Phaser.Scene {
 
   private createBoss(spawn: { x: number; y: number }): void {
     const stats = this.scaleEnemyStats(ENEMY_KINDS.boss);
+    // Каждое следующее появление командира заметно жирнее и злее
+    const tier = 1 + this.bossKills * 0.35;
+    stats.hp = Math.round(stats.hp * tier);
+    stats.damage = Math.round(stats.damage * (1 + this.bossKills * 0.1));
     const enemy = this.add
       .rectangle(spawn.x, spawn.y, stats.size, stats.size, stats.color)
       .setVisible(false);
@@ -2518,14 +2527,35 @@ export class GameScene extends Phaser.Scene {
       ) {
         hit = true;
       } else if (bullet.fromPlayer) {
-        for (const enemy of this.enemyGroup.getChildren() as Phaser.GameObjects.Rectangle[]) {
+        // Своя пуля может задеть заложника — придётся целиться аккуратнее
+        let hitHostage = false;
+        for (const hostage of this.hostages) {
           if (
-            Phaser.Math.Distance.Between(sprite.x, sprite.y, enemy.x, enemy.y) <
-            enemy.width / 2 + BULLET_RADIUS
+            Phaser.Math.Distance.Between(
+              sprite.x,
+              sprite.y,
+              hostage.sprite.x,
+              hostage.sprite.y,
+            ) <
+            HOSTAGE_SIZE + BULLET_RADIUS
           ) {
-            this.damageEnemy(enemy);
+            this.damageHostage(hostage, this.playerDamage());
             hit = true;
+            hitHostage = true;
             break;
+          }
+        }
+
+        if (!hitHostage) {
+          for (const enemy of this.enemyGroup.getChildren() as Phaser.GameObjects.Rectangle[]) {
+            if (
+              Phaser.Math.Distance.Between(sprite.x, sprite.y, enemy.x, enemy.y) <
+              enemy.width / 2 + BULLET_RADIUS
+            ) {
+              this.damageEnemy(enemy);
+              hit = true;
+              break;
+            }
           }
         }
       } else {
@@ -2595,6 +2625,8 @@ export class GameScene extends Phaser.Scene {
       if (isBoss) {
         this.bossDefeated = true;
         this.boss = undefined;
+        this.bossKills += 1;
+        this.writeNumber(BOSS_TIER_KEY, this.bossKills);
         this.hideBossHud();
         this.addMoney(BOSS_REWARD);
         this.showToast('Командир уничтожен');

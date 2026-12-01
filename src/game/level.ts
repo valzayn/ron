@@ -279,13 +279,13 @@ export const WEAPONS: Weapon[] = [
     id: 'smg',
     name: 'ПП',
     icon: '🔥',
-    description: 'Быстрый огонь, малый урон',
+    description: 'Быстрый огонь, разброс',
     price: 650,
-    damage: 12,
-    cooldownMs: 120,
+    damage: 9,
+    cooldownMs: 135,
     pellets: 1,
-    spreadRad: 0.05,
-    bulletSpeed: 560,
+    spreadRad: 0.1,
+    bulletSpeed: 520,
   },
 ];
 
