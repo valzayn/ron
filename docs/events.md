@@ -2,8 +2,11 @@
 
 Документ описывает, какие события нужно логировать в **ron**, чтобы ответить
 на 5 продуктовых вопросов. Именование — `snake_case`, без персональных данных.
-Пока бэкенда нет, события можно писать в `console` и в кольцевой буфер
-`localStorage` (`ron.events`), позже — заменить одним вызовом `track()`.
+
+Реализация — [`src/game/analytics.ts`](../src/game/analytics.ts): события уходят
+в Яндекс.Метрику как цели (`reachGoal`, счётчик `114793174`). Если счётчик ещё
+не загрузился, события ждут в очереди и отправляются позже. В dev-режиме они
+дублируются в консоль (`[analytics]`).
 
 ## Вопросы, на которые отвечает карта
 
@@ -21,38 +24,32 @@
 |---|---|
 | `session_start` | `returning`, `wallet`, `best_run`, `owned_weapons`, `auto_aim` |
 | `shop_shown` | `previous_result`, `wallet`, `best_run` |
-| `mission_start` | `after_defeat`, `time_since_last_end_sec`, `hostage_total`, `enemy_total`, `medkit_total`, `wallet`, `upgrades`, `weapon`, `auto_aim` |
+| `mission_start` | `after_defeat`, `time_since_last_end_sec`, `hostage_total`, `enemy_total`, `medkit_total`, `wallet`, `upgrades`, `weapon`, `auto_aim`, `mission_index`, `difficulty` |
 | `phase_change` | `phase`, `phase_name`, `elapsed_sec`, `hostages_evacuated`, `enemies_killed`, `hp`, `hp_max` |
 | `hostage_rescued` | `hostages_rescued`, `hostages_total`, `elapsed_sec` |
 | `hostage_evacuated` | `hostages_evacuated`, `hostages_total`, `elapsed_sec`, `hp` |
-| `upgrade_buy` | `upgrade_id`, `level`, `price`, `wallet_after` |
+| `upgrade_buy` | `upgrade_id`, `level`, `price`, `wallet_after`, `phase` |
 | `weapon_buy` | `weapon_id`, `price`, `wallet_after` |
-| `weapon_select` | `weapon_id`, `source`, `owned_weapons` |
+| `weapon_select` | `weapon_id`, `source`, `owned_weapons`, `phase` |
 | `auto_aim_toggle` | `enabled`, `source` |
 | `medkit_pickup` | `hp_before`, `hp_after`, `healed`, `elapsed_sec` |
-| `mission_end` | `result`, `phase`, `phase_name`, `elapsed_sec`, `hostages_evacuated`, `hostages_total`, `enemies_killed`, `enemies_total`, `money_earned`, `hp`, `hp_max`, `upgrades`, `weapon`, `auto_aim` |
+| `mission_end` | `result`, `phase`, `phase_name`, `elapsed_sec`, `hostages_evacuated`, `hostages_total`, `enemies_killed`, `enemies_total`, `money_earned`, `hp`, `hp_max`, `upgrades`, `weapon`, `auto_aim`, `mission_index`, `difficulty` |
 
-**Общий контекст:** версия игры (`build`) и идентификатор попытки (`mission_id`),
-а также `session_id` и время события `ts`.
+**Общий контекст:** версия игры (`game_version`) и идентификатор попытки
+(`mission_id`). Время события и визит Метрика добавляет сама.
 
 **Не собираем:** персональные данные и покадровые координаты.
 
 ## Общие поля (context)
 
-Добавляются к каждому событию автоматически:
+`track()` добавляет к каждому событию автоматически:
 
 | Поле | Тип | Описание |
 |---|---|---|
-| `event` | string | имя события |
-| `ts` | number | время события (мс, `Date.now()`) |
-| `session_id` | string | id вкладки/сессии (генерируется при загрузке) |
-| `mission_id` | string \| null | id текущей попытки; `null` в магазине |
-| `build` | string | версия сборки (например, короткий git-хэш) |
-| `returning` | boolean | есть ли сохранённый прогресс (`ron.wallet` / `ron.up.*`) |
-| `wallet` | number | кошелёк на момент события |
-| `upgrades` | object | `{armor, fireRate, damage, speed}` |
-| `weapon` | string | выбранное оружие (`pistol` / `shotgun` / `smg`) |
-| `auto_aim` | boolean | включена ли автонаводка |
+| `mission_id` | string | id текущей попытки; `none` в магазине и между миссиями |
+| `game_version` | string | версия игры (сейчас `0.5.0`) |
+
+Остальные поля (время, визит, источник, устройство) Метрика добавляет сама.
 
 ## События
 
@@ -67,10 +64,12 @@
 **Зачем:** Q5 — видно тех, кто вернулся в магазин, но не начал новую миссию.
 
 ### 3. `mission_start`
-**Когда:** нажата кнопка «НАЧАТЬ ОПЕРАЦИЮ» (`startMission()`).
+**Когда:** вход в бой через `beginMission()` — и из магазина, и при мгновенном
+рестарте `R`/`M` (там магазин пропускается).
 **Параметры:**
-`after_defeat` (boolean), `time_since_last_end_sec` (number \| null),
-`hostage_total`, `enemy_total`, `medkit_total`, `wallet`, `upgrades`, `weapon`, `auto_aim`.
+`after_defeat` (boolean), `time_since_last_end_sec` (number, `-1` — нет данных),
+`hostage_total`, `enemy_total`, `medkit_total`, `wallet`, `upgrades`, `weapon`,
+`auto_aim`, `mission_index`, `difficulty`.
 **Зачем:** Q1 (конверсия посетитель → игрок), Q2 (знаменатель), Q5 (повторный старт).
 
 ### 4. `phase_change`
@@ -93,7 +92,7 @@
 ### 7. `upgrade_buy`
 **Когда:** успешная покупка апгрейда (`tryBuy()`).
 **Параметры:** `upgrade_id` (`armor` / `fireRate` / `damage` / `speed`),
-`level` (новый), `price`, `wallet_after`.
+`level` (новый), `price`, `wallet_after`, `phase`.
 **Зачем:** Q4 — какие ветки прокачки популярнее.
 
 ### 8. `weapon_buy`
@@ -103,12 +102,12 @@
 
 ### 9. `weapon_select`
 **Когда:** выбор оружия в магазине (`selectWeapon()`) или переключение `Q` в бою (`cycleWeapon()`).
-**Параметры:** `weapon_id`, `source` (`shop` / `cycle`), `owned_weapons`.
+**Параметры:** `weapon_id`, `source` (`shop` / `cycle`), `owned_weapons`, `phase`.
 **Зачем:** Q4 — что реально используют, а не только покупают.
 
 ### 10. `auto_aim_toggle`
 **Когда:** переключение автонаводки (`toggleAutoAim()`).
-**Параметры:** `enabled`, `source` (`key` / `shop`), `mission_id` (может быть `null`).
+**Параметры:** `enabled`, `source` (`key` / `shop`); `mission_id` = `none` в магазине.
 **Зачем:** бонус — сколько игроков отключают автонаводку.
 
 ### 11. `medkit_pickup`
@@ -121,14 +120,15 @@
 **Параметры:**
 `result` (`win` / `defeat`), `phase`, `phase_name`, `elapsed_sec`,
 `hostages_evacuated`, `hostages_total`, `enemies_killed`, `enemies_total`,
-`money_earned`, `hp`, `hp_max`, `upgrades`, `weapon`, `auto_aim`.
+`money_earned`, `hp`, `hp_max`, `upgrades`, `weapon`, `auto_aim`,
+`mission_index`, `difficulty`.
 **Зачем:** Q3 (где заканчивается), Q5 (после чего возвращаются), общая воронка.
 
 ## Как считать ответы
 
 | № | Формула |
 |---|---|
-| Q1 | `unique(session_id)` в `mission_start` / `unique(session_id)` в `session_start` |
+| Q1 | число уникальных визитов (`ym:s:visitID`) с `mission_start` / с `session_start` |
 | Q2 | `missions с phase_change.phase = 2` / `missions с mission_start` |
 | Q3 | Распределение `mission_end` по `phase` и по `hostages_evacuated` (0 — до первого, ≥1 — после); либо доля `mission_end` до первого `hostage_rescued` |
 | Q4 | Топ по `upgrade_buy.upgrade_id`; топ по `weapon_buy.weapon_id` и `weapon_select.weapon_id` |
@@ -139,8 +139,8 @@
 | Событие | Метод в `GameScene` |
 |---|---|
 | `session_start` | `create()` (один раз за загрузку, флаг в модуле аналитики) |
-| `shop_shown` | `create()` после `createShop()` |
-| `mission_start` | `startMission()` |
+| `shop_shown` | `create()` после `createShop()` (только если магазин показан) |
+| `mission_start` | `beginMission()` — общий вход в бой, включая рестарт `R`/`M` |
 | `phase_change` | `updatePhase()` |
 | `hostage_rescued` | `updatePickupHint()` (ветка `JustDown(rescueKey)`) |
 | `hostage_evacuated` | `checkEvacuation()` |
@@ -155,5 +155,6 @@
 
 - Только игровые данные: никаких имён, e-mail, IP и точной геолокации.
 - `mission_id` создаётся при `mission_start` и живёт до `mission_end`.
-- События не должны ломать игру: `track()` оборачивается в `try/catch`.
-- Для локальной отладки — `localStorage`-буфер с лимитом (например, 200 последних событий).
+- События не должны ломать игру: `ym()` вызывается внутри `try/catch`.
+- Если счётчик ещё не загрузился, события копятся в очереди (без потери).
+- Для локальной отладки — `console.log('[analytics]', ...)` в dev-режиме.

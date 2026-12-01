@@ -32,6 +32,7 @@ import {
   playUi,
   playWin,
 } from './sfx';
+import { createMissionId, setMissionId, track, trackSessionStartOnce } from './analytics';
 
 // ---- Игрок ----
 const PLAYER_SPEED = 260;
@@ -198,6 +199,8 @@ const MISSION_KEY = 'ron.mission';
 const TOTAL_STARS_KEY = 'ron.stars';
 const STATS_KEY = 'ron.stats';
 const DIFFICULTY_KEY = 'ron.difficulty';
+const LAST_RESULT_KEY = 'ron.lastResult';
+const LAST_END_AT_KEY = 'ron.lastEndAt';
 const MAX_MISSION = 12;
 const SPEED_BONUS_PER_SECOND = 3;
 const COMBO_WINDOW_MS = 4000;
@@ -376,6 +379,7 @@ export class GameScene extends Phaser.Scene {
   create(): void {
     // Важно: сцена переиспользуется при рестарте, поля класса
     // нужно сбрасывать здесь, иначе игра «зависает» после R.
+    setMissionId(null);
     this.lastPlayerShot = 0;
     this.invulnUntil = 0;
     this.enemiesKilled = 0;
@@ -453,6 +457,19 @@ export class GameScene extends Phaser.Scene {
     if (this.isTouch) this.autoAim = true;
 
     this.applyStats();
+
+    // Один раз за загрузку страницы: отличаем новых игроков от вернувшихся.
+    const hasProgress =
+      this.wallet > 0 ||
+      this.ownedWeapons.length > 1 ||
+      Object.values(this.upgradeLevels).some((level) => level > 0);
+    trackSessionStartOnce({
+      returning: hasProgress,
+      wallet: this.wallet,
+      best_run: this.bestRun,
+      owned_weapons: this.ownedWeapons.join(','),
+      auto_aim: this.autoAim,
+    });
 
     this.physics.resume();
     this.physics.world.setBounds(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
@@ -700,6 +717,14 @@ export class GameScene extends Phaser.Scene {
       .setVisible(false);
 
     this.createShop();
+    // Магазин показан только при обычном входе, не при «сразу в бой» (R/M).
+    if (this.shopOpen) {
+      track('shop_shown', {
+        previous_result: this.readString(LAST_RESULT_KEY, 'none'),
+        wallet: this.wallet,
+        best_run: this.bestRun,
+      });
+    }
     this.createPauseOverlay();
     if (this.isTouch) this.createTouchControls();
     this.hudText.setVisible(!this.shopOpen);
@@ -1131,6 +1156,27 @@ export class GameScene extends Phaser.Scene {
     this.hudText.setVisible(true);
     this.stats.runs += 1;
     this.writeStats();
+
+    const lastResult = this.readString(LAST_RESULT_KEY, 'none');
+    const lastEndAt = this.readNumber(LAST_END_AT_KEY, 0);
+    setMissionId(createMissionId());
+    track('mission_start', {
+      after_defeat: lastResult === 'defeat',
+      time_since_last_end_sec:
+        lastEndAt > 0 ? Math.round((Date.now() - lastEndAt) / 1000) : -1,
+      hostage_total: this.generated.hostageSpawns.length,
+      enemy_total: this.enemiesTotal,
+      medkit_total: this.medkits.length,
+      wallet: this.wallet,
+      upgrades: this.upgradesLine(),
+      weapon: this.selectedWeaponId,
+      auto_aim: this.autoAim,
+      mission_index: this.missionIndex,
+      difficulty: this.difficultyId,
+    });
+    // Следующий старт не должен считаться «после поражения».
+    this.writeString(LAST_RESULT_KEY, 'none');
+
     this.showToast(`${this.contract.name}: ${this.contract.objective}`);
   }
 
@@ -1195,6 +1241,13 @@ export class GameScene extends Phaser.Scene {
     this.writeNumber(UPGRADE_KEYS[upgradeId], level + 1);
     this.applyStats();
     playUi();
+    track('upgrade_buy', {
+      upgrade_id: upgradeId,
+      level: level + 1,
+      price,
+      wallet_after: this.wallet,
+      phase: this.phaseIndex + 1,
+    });
     this.shopMessage = `${upgrade.name}: уровень ${level + 1} (сохранится)`;
     this.renderShop();
   }
@@ -1218,6 +1271,11 @@ export class GameScene extends Phaser.Scene {
     this.ownedWeapons = [...this.ownedWeapons, weaponId];
     this.writeString(WEAPONS_OWNED_KEY, JSON.stringify(this.ownedWeapons));
     playUi();
+    track('weapon_buy', {
+      weapon_id: weaponId,
+      price: weapon.price,
+      wallet_after: this.wallet,
+    });
     this.selectWeapon(weaponId);
     this.shopMessage = `Куплено навсегда: ${weapon.name}`;
   }
@@ -1225,6 +1283,12 @@ export class GameScene extends Phaser.Scene {
   private selectWeapon(weaponId: WeaponId): void {
     this.selectedWeaponId = weaponId;
     this.writeString(WEAPON_SELECTED_KEY, weaponId);
+    track('weapon_select', {
+      weapon_id: weaponId,
+      source: 'shop',
+      owned_weapons: this.ownedWeapons.join(','),
+      phase: this.phaseIndex + 1,
+    });
     this.shopMessage = `Выбрано: ${this.currentWeapon().name}`;
     this.renderShop();
   }
@@ -1427,6 +1491,10 @@ export class GameScene extends Phaser.Scene {
   private toggleAutoAim(): void {
     this.autoAim = !this.autoAim;
     this.writeNumber(AUTO_AIM_KEY, this.autoAim ? 1 : 0);
+    track('auto_aim_toggle', {
+      enabled: this.autoAim,
+      source: this.shopOpen ? 'shop' : 'key',
+    });
     this.showToast(`Автонаводка: ${this.autoAim ? 'ВКЛ' : 'ВЫКЛ'}`);
     this.updateHud();
     this.renderShop();
@@ -1620,6 +1688,12 @@ export class GameScene extends Phaser.Scene {
     const index = owned.indexOf(this.selectedWeaponId);
     this.selectedWeaponId = owned[(index + 1) % owned.length];
     this.writeString(WEAPON_SELECTED_KEY, this.selectedWeaponId);
+    track('weapon_select', {
+      weapon_id: this.selectedWeaponId,
+      source: 'cycle',
+      owned_weapons: owned.join(','),
+      phase: this.phaseIndex + 1,
+    });
     this.showToast(`Оружие: ${this.currentWeapon().name}`);
     this.updateHud();
   }
@@ -1835,6 +1909,16 @@ export class GameScene extends Phaser.Scene {
     this.phaseBanner.setText(`⚠ ФАЗА ${this.phaseIndex + 1}: ${phase.name} — враги усилены!`);
     this.phaseBanner.setVisible(true);
     this.time.delayedCall(PHASE_BANNER_MS, () => this.phaseBanner.setVisible(false));
+
+    track('phase_change', {
+      phase: this.phaseIndex + 1,
+      phase_name: phase.name,
+      elapsed_sec: this.missionElapsedSec(),
+      hostages_evacuated: this.hostagesEvacuated,
+      enemies_killed: this.enemiesKilled,
+      hp: this.hp,
+      hp_max: this.maxHp,
+    });
   }
 
   private spawnReinforcements(count: number): void {
@@ -2221,10 +2305,17 @@ export class GameScene extends Phaser.Scene {
       if (dist > MEDKIT_PICKUP_RADIUS) continue;
       if (this.hp >= this.maxHp) continue;
 
+      const hpBefore = this.hp;
       const healed = Math.min(MEDKIT_HEAL, this.maxHp - this.hp);
       this.hp += healed;
       this.showFloatingText(medkit.sprite.x, medkit.sprite.y, `+${healed} HP`);
       playPickup();
+      track('medkit_pickup', {
+        hp_before: hpBefore,
+        hp_after: this.hp,
+        healed,
+        elapsed_sec: this.missionElapsedSec(),
+      });
 
       medkit.sprite.destroy();
       medkit.label.destroy();
@@ -2280,6 +2371,11 @@ export class GameScene extends Phaser.Scene {
         nearest.sprite.setFillStyle(HOSTAGE_RESCUED_COLOR);
         this.showFloatingText(nearest.sprite.x, nearest.sprite.y, 'Спасён!');
         playPickup();
+        track('hostage_rescued', {
+          hostages_rescued: this.hostages.filter((item) => item.rescued).length,
+          hostages_total: this.generated.hostageSpawns.length,
+          elapsed_sec: this.missionElapsedSec(),
+        });
       }
     } else {
       this.pickupHint.setVisible(false);
@@ -2507,6 +2603,12 @@ export class GameScene extends Phaser.Scene {
         this.hostages.splice(i, 1);
         this.hostagesEvacuated += 1;
         this.addMoney(ECONOMY.hostageReward);
+        track('hostage_evacuated', {
+          hostages_evacuated: this.hostagesEvacuated,
+          hostages_total: this.generated.hostageSpawns.length,
+          elapsed_sec: this.missionElapsedSec(),
+          hp: this.hp,
+        });
         this.showFloatingText(
           this.player.x,
           this.player.y,
@@ -2548,6 +2650,8 @@ export class GameScene extends Phaser.Scene {
 
   private endGame(result: 'win' | 'defeat', reason?: string): void {
     this.gameOver = true;
+    // Время фиксируем до обнуления missionStartedAt ниже.
+    const elapsedSec = this.missionElapsedSec();
     this.playerBody.setVelocity(0, 0);
     this.pickupHint.setVisible(false);
     this.goalPointer.setVisible(false);
@@ -2582,6 +2686,28 @@ export class GameScene extends Phaser.Scene {
       this.bestRun = this.moneyEarned;
       this.writeNumber(BEST_RUN_KEY, this.bestRun);
     }
+
+    track('mission_end', {
+      result,
+      phase: this.phaseIndex + 1,
+      phase_name: this.phase.name,
+      elapsed_sec: elapsedSec,
+      hostages_evacuated: this.hostagesEvacuated,
+      hostages_total: this.generated.hostageSpawns.length,
+      enemies_killed: this.enemiesKilled,
+      enemies_total: this.enemiesTotal,
+      money_earned: this.moneyEarned,
+      hp: this.hp,
+      hp_max: this.maxHp,
+      upgrades: this.upgradesLine(),
+      weapon: this.selectedWeaponId,
+      auto_aim: this.autoAim,
+      mission_index: this.missionIndex,
+      difficulty: this.difficultyId,
+    });
+    this.writeString(LAST_RESULT_KEY, result);
+    this.writeNumber(LAST_END_AT_KEY, Date.now());
+    setMissionId(null);
 
     const title = result === 'win' ? 'ОПЕРАЦИЯ ЗАВЕРШЕНА' : 'ОПЕРАЦИЯ ПРОВАЛЕНА';
     const starLine = '★'.repeat(stars) + '☆'.repeat(3 - stars);
@@ -2709,6 +2835,15 @@ export class GameScene extends Phaser.Scene {
 
   private missionElapsedMs(): number {
     return this.missionStartedAt > 0 ? Math.max(0, this.time.now - this.missionStartedAt) : 0;
+  }
+
+  private missionElapsedSec(): number {
+    return Math.round(this.missionElapsedMs() / 1000);
+  }
+
+  /** Компактная строка уровней прокачки для аналитики. */
+  private upgradesLine(): string {
+    return `armor:${this.upgradeLevels.armor},fireRate:${this.upgradeLevels.fireRate},damage:${this.upgradeLevels.damage},speed:${this.upgradeLevels.speed}`;
   }
 
   private missionTimeLeftMs(): number {
