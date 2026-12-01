@@ -15,6 +15,28 @@
 | Q4 | Какие апгрейды и какое оружие покупают чаще? | `upgrade_buy`, `weapon_buy`, `weapon_select` |
 | Q5 | Возвращаются ли игроки в магазин после поражения и начинают ли новую миссию? | `mission_end`, `shop_shown`, `mission_start` |
 
+## Параметры событий (сводка)
+
+| Событие | Параметры |
+|---|---|
+| `session_start` | `returning`, `wallet`, `best_run`, `owned_weapons`, `auto_aim` |
+| `shop_shown` | `previous_result`, `wallet`, `best_run` |
+| `mission_start` | `after_defeat`, `time_since_last_end_sec`, `hostage_total`, `enemy_total`, `medkit_total`, `wallet`, `upgrades`, `weapon`, `auto_aim` |
+| `phase_change` | `phase`, `phase_name`, `elapsed_sec`, `hostages_evacuated`, `enemies_killed`, `hp`, `hp_max` |
+| `hostage_rescued` | `hostages_rescued`, `hostages_total`, `elapsed_sec` |
+| `hostage_evacuated` | `hostages_evacuated`, `hostages_total`, `elapsed_sec`, `hp` |
+| `upgrade_buy` | `upgrade_id`, `level`, `price`, `wallet_after` |
+| `weapon_buy` | `weapon_id`, `price`, `wallet_after` |
+| `weapon_select` | `weapon_id`, `source`, `owned_weapons` |
+| `auto_aim_toggle` | `enabled`, `source` |
+| `medkit_pickup` | `hp_before`, `hp_after`, `healed`, `elapsed_sec` |
+| `mission_end` | `result`, `phase`, `phase_name`, `elapsed_sec`, `hostages_evacuated`, `hostages_total`, `enemies_killed`, `enemies_total`, `money_earned`, `hp`, `hp_max`, `upgrades`, `weapon`, `auto_aim` |
+
+**Общий контекст:** версия игры (`build`) и идентификатор попытки (`mission_id`),
+а также `session_id` и время события `ts`.
+
+**Не собираем:** персональные данные и покадровые координаты.
+
 ## Общие поля (context)
 
 Добавляются к каждому событию автоматически:
