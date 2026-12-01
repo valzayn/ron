@@ -271,6 +271,7 @@ export class GameScene extends Phaser.Scene {
   private rescueKey!: Phaser.Input.Keyboard.Key;
   private restartKey!: Phaser.Input.Keyboard.Key;
   private pauseKey!: Phaser.Input.Keyboard.Key;
+  private pauseEscKey!: Phaser.Input.Keyboard.Key;
   private cycleKey!: Phaser.Input.Keyboard.Key;
   private autoAimKey!: Phaser.Input.Keyboard.Key;
   private shopKeys: Phaser.Input.Keyboard.Key[] = [];
@@ -335,8 +336,6 @@ export class GameScene extends Phaser.Scene {
   private stats: { runs: number; playMs: number } = { runs: 0, playMs: 0 };
   private shopKey!: Phaser.Input.Keyboard.Key;
   private goalPointer!: Phaser.GameObjects.Text;
-  private shopProgressText!: Phaser.GameObjects.Text;
-  private shopContractText!: Phaser.GameObjects.Text;
   private resetText!: Phaser.GameObjects.Text;
   private resetArmed = false;
   private resetTimer?: Phaser.Time.TimerEvent;
@@ -654,6 +653,7 @@ export class GameScene extends Phaser.Scene {
     this.rescueKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.E);
     this.restartKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.R);
     this.pauseKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.P);
+    this.pauseEscKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
     this.cycleKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.Q);
     this.autoAimKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.T);
     this.shopKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.M);
@@ -814,7 +814,10 @@ export class GameScene extends Phaser.Scene {
     }
 
     if (this.paused) {
-      if (Phaser.Input.Keyboard.JustDown(this.pauseKey)) {
+      if (
+        Phaser.Input.Keyboard.JustDown(this.pauseKey) ||
+        Phaser.Input.Keyboard.JustDown(this.pauseEscKey)
+      ) {
         this.resumeGame();
       } else if (Phaser.Input.Keyboard.JustDown(this.restartKey)) {
         this.restartMission();
@@ -824,7 +827,10 @@ export class GameScene extends Phaser.Scene {
       return;
     }
 
-    if (Phaser.Input.Keyboard.JustDown(this.pauseKey)) {
+    if (
+      Phaser.Input.Keyboard.JustDown(this.pauseKey) ||
+      Phaser.Input.Keyboard.JustDown(this.pauseEscKey)
+    ) {
       this.pauseGame();
       return;
     }
@@ -915,33 +921,7 @@ export class GameScene extends Phaser.Scene {
       })
       .setOrigin(0.5);
 
-    // Прогресс и ближайшая покупка — чтобы всегда была видимая цель
-    this.shopProgressText = this.add
-      .text(cx, 86, '', {
-        fontFamily: 'system-ui, sans-serif',
-        fontSize: '12px',
-        color: '#facc15',
-      })
-      .setOrigin(0.5);
-
-    // Контракт миссии: цель и модификаторы
-    this.shopContractText = this.add
-      .text(cx, 106, '', {
-        fontFamily: 'system-ui, sans-serif',
-        fontSize: '12px',
-        color: '#fca5a5',
-      })
-      .setOrigin(0.5);
-
-    container.add([
-      backdrop,
-      panel,
-      title,
-      this.resetText,
-      this.shopWalletText,
-      this.shopProgressText,
-      this.shopContractText,
-    ]);
+    container.add([backdrop, panel, title, this.resetText, this.shopWalletText]);
 
     // Карточки апгрейдов 2×2 (по 5 уровней)
     const cardCenters = [
@@ -995,21 +975,13 @@ export class GameScene extends Phaser.Scene {
         color: '#4ade80',
       });
 
-      const keyHint = this.add
-        .text(pos.x + 165, pos.y - 52, `[${index + 1}]`, {
-          fontFamily: 'system-ui, sans-serif',
-          fontSize: '14px',
-          color: '#64748b',
-        })
-        .setOrigin(1, 0);
-
-      container.add([background, icon, name, description, pips, price, keyHint]);
+      container.add([background, icon, name, description, pips, price]);
       this.shopCards.push({ upgradeId: upgrade.id, background, pips, price });
     });
 
     // Арсенал: 3 кнопки оружия
     const weaponsLabel = this.add
-      .text(cx, 372, 'ОРУЖИЕ — клик, чтобы купить или выбрать (Q в бою)', {
+      .text(cx, 372, 'ОРУЖИЕ', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '14px',
         color: '#cbd5e1',
@@ -1074,7 +1046,7 @@ export class GameScene extends Phaser.Scene {
     startButton.on('pointerover', () => startButton.setFillStyle(0x4ade80));
     startButton.on('pointerout', () => startButton.setFillStyle(0x22c55e));
     const startLabel = this.add
-      .text(cx, 500, 'НАЧАТЬ ОПЕРАЦИЮ (ПРОБЕЛ)', {
+      .text(cx, 500, 'НАЧАТЬ ОПЕРАЦИЮ', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '17px',
         fontStyle: 'bold',
@@ -1082,23 +1054,49 @@ export class GameScene extends Phaser.Scene {
       })
       .setOrigin(0.5);
 
-    const controls = this.add
-      .text(
-        cx,
-        544,
-        'Клик по карточке = покупка · 1–4 апгрейды · WASD движение · стрелки прицел · Q оружие · T автонаводка · F сложность · E заложник · P пауза · M магазин',
-        {
-          fontFamily: 'system-ui, sans-serif',
-          fontSize: '11px',
-          color: '#94a3b8',
-        },
-      )
-      .setOrigin(0.5);
+    // Настройки, меняющие геймплей, — отдельная заметная панель
+    const settingsPanel = this.add
+      .rectangle(cx, 578, 720, 64, CARD_COLOR, 1)
+      .setStrokeStyle(2, 0x334155);
 
-    this.shopAutoAimText = this.add
-      .text(cx, 578, '', {
+    const difficultyBg = this.add
+      .rectangle(cx - 145, 578, 300, 40, 0x1e3a8a, 1)
+      .setStrokeStyle(2, 0x60a5fa)
+      .setInteractive({ useHandCursor: true });
+    difficultyBg.on('pointerover', () => difficultyBg.setFillStyle(0x1d4ed8, 1));
+    difficultyBg.on('pointerout', () => difficultyBg.setFillStyle(0x1e3a8a, 1));
+    difficultyBg.on('pointerdown', () => {
+      if (this.shopOpen) this.cycleDifficulty();
+    });
+
+    this.shopDifficultyText = this.add
+      .text(cx - 145, 578, '', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '15px',
+        fontStyle: 'bold',
+        color: '#ffffff',
+      })
+      .setOrigin(0.5)
+      .setInteractive({ useHandCursor: true });
+    this.shopDifficultyText.on('pointerdown', () => {
+      if (this.shopOpen) this.cycleDifficulty();
+    });
+
+    const autoAimBg = this.add
+      .rectangle(cx + 170, 578, 250, 40, 0x3b2f0a, 1)
+      .setStrokeStyle(2, 0xfacc15)
+      .setInteractive({ useHandCursor: true });
+    autoAimBg.on('pointerover', () => autoAimBg.setFillStyle(0x524010, 1));
+    autoAimBg.on('pointerout', () => autoAimBg.setFillStyle(0x3b2f0a, 1));
+    autoAimBg.on('pointerdown', () => {
+      if (this.shopOpen) this.toggleAutoAim();
+    });
+
+    this.shopAutoAimText = this.add
+      .text(cx + 170, 578, '', {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '15px',
+        fontStyle: 'bold',
         color: '#facc15',
       })
       .setOrigin(0.5)
@@ -1107,24 +1105,14 @@ export class GameScene extends Phaser.Scene {
       if (this.shopOpen) this.toggleAutoAim();
     });
 
-    this.shopDifficultyText = this.add
-      .text(cx, 604, '', {
-        fontFamily: 'system-ui, sans-serif',
-        fontSize: '13px',
-        color: '#93c5fd',
-      })
-      .setOrigin(0.5)
-      .setInteractive({ useHandCursor: true });
-    this.shopDifficultyText.on('pointerdown', () => {
-      if (this.shopOpen) this.cycleDifficulty();
-    });
-
     container.add([
       startButton,
       startLabel,
-      controls,
-      this.shopAutoAimText,
+      settingsPanel,
+      difficultyBg,
       this.shopDifficultyText,
+      autoAimBg,
+      this.shopAutoAimText,
     ]);
 
     // Важно для кликов мышью: у каждого дочернего объекта контейнера
@@ -1364,18 +1352,10 @@ export class GameScene extends Phaser.Scene {
   }
 
   private renderShop(): void {
-    this.shopWalletText.setText(
-      `Кошелёк: ${this.wallet}₽   ·   Рекорд миссии: ${this.bestRun}₽   ·   Прогресс сохраняется`,
-    );
-    this.shopProgressText.setText(this.shopProgressLine());
-    this.shopContractText.setText(this.contractLine());
+    this.shopWalletText.setText(`Кошелёк: ${this.wallet}₽`);
     this.shopMessageText.setText(this.shopMessage);
-    this.shopAutoAimText.setText(
-      `Автонаводка: ${this.autoAim ? 'ВКЛ' : 'ВЫКЛ'} — нажми T или кликни здесь`,
-    );
-    this.shopDifficultyText.setText(
-      `Сложность: ${this.difficulty.name} — ${this.difficulty.description} (клик или F)`,
-    );
+    this.shopAutoAimText.setText(`Автонаводка: ${this.autoAim ? 'ВКЛ' : 'ВЫКЛ'}`);
+    this.shopDifficultyText.setText(`Сложность: ${this.difficulty.name.toUpperCase()}`);
 
     for (const card of this.shopCards) {
       const upgrade = UPGRADES.find((item) => item.id === card.upgradeId);
@@ -1414,45 +1394,6 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  /** Цель контракта и его условия — видны до старта миссии. */
-  private contractLine(): string {
-    const conditions =
-      this.contract.modifiers.length > 0
-        ? `Условия: ${this.contract.modifiers.map((modifier) => modifier.name).join(', ')}`
-        : 'Без дополнительных условий';
-    return `Цель: ${this.contract.objective}   ·   ${conditions}`;
-  }
-
-  /** Строка прогресса: звёзды, число заходов и ближайшая покупка. */
-  private shopProgressLine(): string {
-    const minutes = Math.round(this.stats.playMs / 60000);
-    return [
-      `★ ${this.totalStars}`,
-      `Заходов: ${this.stats.runs}`,
-      `В игре: ${minutes} мин`,
-      this.nextPurchaseGoal(),
-    ].join('   ·   ');
-  }
-
-  /** Самая дешёвая доступная цель — чтобы в магазине всегда было «к чему идти». */
-  private nextPurchaseGoal(): string {
-    let best: { name: string; price: number } | null = null;
-
-    for (const upgrade of UPGRADES) {
-      if (this.upgradeLevels[upgrade.id] >= upgrade.maxLevel) continue;
-      const price = this.currentPrice(upgrade.id);
-      if (!best || price < best.price) best = { name: upgrade.name, price };
-    }
-    for (const weapon of WEAPONS) {
-      if (this.ownedWeapons.includes(weapon.id)) continue;
-      if (!best || weapon.price < best.price) best = { name: weapon.name, price: weapon.price };
-    }
-
-    if (!best) return 'Всё прокачано';
-    if (this.wallet >= best.price) return `Доступно: «${best.name}» за ${best.price}₽`;
-    return `До «${best.name}»: ${this.wallet}/${best.price}₽`;
-  }
-
   // ---------------------------------------------------------------------------
   // Пауза и уведомления
   // ---------------------------------------------------------------------------
@@ -1479,7 +1420,7 @@ export class GameScene extends Phaser.Scene {
       .text(
         this.scale.width / 2,
         this.scale.height / 2 + 30,
-        'P — продолжить · R — заново · M — в магазин',
+        this.isTouch ? '' : 'P или Esc — продолжить',
         {
           fontFamily: 'system-ui, sans-serif',
           fontSize: '18px',
@@ -2757,7 +2698,29 @@ export class GameScene extends Phaser.Scene {
     }
 
     if (this.casePicked && this.evacRect.contains(this.player.x, this.player.y)) {
+      // Спасённые заложники дошли до эвакуации вместе с игроком.
+      this.evacuateRescuedHostages();
       this.endGame('win');
+    }
+  }
+
+  /** Засчитывает всех спасённых заложников (финиш «Изъятия»). */
+  private evacuateRescuedHostages(): void {
+    for (let i = this.hostages.length - 1; i >= 0; i--) {
+      const hostage = this.hostages[i];
+      if (!hostage.rescued) continue;
+
+      hostage.sprite.destroy();
+      hostage.visual.destroy();
+      this.hostages.splice(i, 1);
+      this.hostagesEvacuated += 1;
+      this.addMoney(ECONOMY.hostageReward);
+      track('hostage_evacuated', {
+        hostages_evacuated: this.hostagesEvacuated,
+        hostages_total: this.generated.hostageSpawns.length,
+        elapsed_sec: this.missionElapsedSec(),
+        hp: this.hp,
+      });
     }
   }
 
