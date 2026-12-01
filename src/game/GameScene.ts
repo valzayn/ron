@@ -176,9 +176,9 @@ const SHOP_PANEL_COLOR = 0x0b1220;
 const CARD_COLOR = 0x1e293b;
 const CARD_STROKE = 0x475569;
 const CARD_W = 360;
-const CARD_H = 118;
+const CARD_H = 92;
 const WEAPON_BUTTON_W = 220;
-const WEAPON_BUTTON_H = 64;
+const WEAPON_BUTTON_H = 60;
 
 // ---- Сохранения ----
 const WALLET_KEY = 'ron.wallet';
@@ -191,6 +191,7 @@ const UPGRADE_KEYS: Record<UpgradeId, string> = {
   fireRate: 'ron.up.fireRate',
   damage: 'ron.up.damage',
   speed: 'ron.up.speed',
+  magazine: 'ron.up.magazine',
 };
 
 // ---- Серия миссий, звёзды, комбо, таймер ----
@@ -301,6 +302,7 @@ export class GameScene extends Phaser.Scene {
     fireRate: 0,
     damage: 0,
     speed: 0,
+    magazine: 0,
   };
   private ownedWeapons: WeaponId[] = ['pistol'];
   private selectedWeaponId: WeaponId = 'pistol';
@@ -309,11 +311,15 @@ export class GameScene extends Phaser.Scene {
   private shopMessage = '';
   private paused = false;
   private lastPlayerShot = 0;
+  // Патроны: магазин конечный, резерв бесконечный — ограничивает спам стрельбы.
+  private ammo = 0;
+  private reloadUntil = 0;
   private invulnUntil = 0;
   private enemiesKilled = 0;
   private enemiesTotal = 0;
   private hostagesEvacuated = 0;
   private gameOver = false;
+  private resultWasWin = true;
   private phaseIndex = 0;
   private aimAngle = 0;
   private lastPointerX = 0;
@@ -384,6 +390,9 @@ export class GameScene extends Phaser.Scene {
     // нужно сбрасывать здесь, иначе игра «зависает» после R.
     setMissionId(null);
     this.lastPlayerShot = 0;
+    this.ammo = 0;
+    this.reloadUntil = 0;
+    this.resultWasWin = true;
     this.invulnUntil = 0;
     this.enemiesKilled = 0;
     this.enemiesTotal = 0;
@@ -441,6 +450,7 @@ export class GameScene extends Phaser.Scene {
       fireRate: this.readUpgradeLevel('fireRate'),
       damage: this.readUpgradeLevel('damage'),
       speed: this.readUpgradeLevel('speed'),
+      magazine: this.readUpgradeLevel('magazine'),
     };
     this.ownedWeapons = this.readOwnedWeapons();
     const savedWeapon = this.readString(WEAPON_SELECTED_KEY, 'pistol');
@@ -666,6 +676,7 @@ export class GameScene extends Phaser.Scene {
       this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.TWO),
       this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.THREE),
       this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.FOUR),
+      this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.FIVE),
     ];
 
     // Камера следует за игроком по всему миру
@@ -871,7 +882,9 @@ export class GameScene extends Phaser.Scene {
       if (Phaser.Input.Keyboard.JustDown(this.restartKey)) {
         this.restartMission();
       } else if (Phaser.Input.Keyboard.JustDown(this.fireKey)) {
-        this.advanceMission();
+        // После поражения нельзя «идти дальше»: только повторить миссию.
+        if (this.resultWasWin) this.advanceMission();
+        else this.restartMission();
       } else if (Phaser.Input.Keyboard.JustDown(this.shopKey)) {
         this.openShop();
       }
@@ -993,12 +1006,13 @@ export class GameScene extends Phaser.Scene {
 
     container.add([backdrop, panel, title, this.resetText, this.shopWalletText]);
 
-    // Карточки апгрейдов 2×2 (по 5 уровней)
+    // Карточки апгрейдов 2×2 + пятая снизу слева (боекомплект)
     const cardCenters = [
-      { x: cx - 185, y: 185 },
-      { x: cx + 185, y: 185 },
-      { x: cx - 185, y: 303 },
-      { x: cx + 185, y: 303 },
+      { x: cx - 185, y: 140 },
+      { x: cx + 185, y: 140 },
+      { x: cx - 185, y: 238 },
+      { x: cx + 185, y: 238 },
+      { x: cx - 185, y: 336 },
     ];
 
     UPGRADES.forEach((upgrade, index) => {
@@ -1020,26 +1034,26 @@ export class GameScene extends Phaser.Scene {
         })
         .setOrigin(0.5);
 
-      const name = this.add.text(pos.x - 95, pos.y - 50, upgrade.name, {
+      const name = this.add.text(pos.x - 95, pos.y - 38, upgrade.name, {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '17px',
         fontStyle: 'bold',
         color: '#ffffff',
       });
 
-      const description = this.add.text(pos.x - 95, pos.y - 26, upgrade.description, {
+      const description = this.add.text(pos.x - 95, pos.y - 16, upgrade.description, {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '12px',
         color: '#94a3b8',
       });
 
-      const pips = this.add.text(pos.x - 95, pos.y - 2, '', {
+      const pips = this.add.text(pos.x - 95, pos.y + 6, '', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '13px',
         color: '#facc15',
       });
 
-      const price = this.add.text(pos.x - 95, pos.y + 22, '', {
+      const price = this.add.text(pos.x - 95, pos.y + 26, '', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '15px',
         color: '#4ade80',
@@ -1051,7 +1065,7 @@ export class GameScene extends Phaser.Scene {
 
     // Арсенал: 3 кнопки оружия
     const weaponsLabel = this.add
-      .text(cx, 372, 'ОРУЖИЕ', {
+      .text(cx, 404, 'ОРУЖИЕ', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '14px',
         color: '#cbd5e1',
@@ -1062,7 +1076,7 @@ export class GameScene extends Phaser.Scene {
     const weaponCenters = [cx - 240, cx, cx + 240];
     WEAPONS.forEach((weapon, index) => {
       const x = weaponCenters[index];
-      const y = 412;
+      const y = 440;
       const background = this.add
         .rectangle(x, y, WEAPON_BUTTON_W, WEAPON_BUTTON_H, CARD_COLOR, 1)
         .setStrokeStyle(2, CARD_STROKE)
@@ -1098,7 +1112,7 @@ export class GameScene extends Phaser.Scene {
     });
 
     this.shopMessageText = this.add
-      .text(cx, 466, '', {
+      .text(cx, 490, '', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '15px',
         color: '#fca5a5',
@@ -1107,7 +1121,7 @@ export class GameScene extends Phaser.Scene {
     container.add(this.shopMessageText);
 
     const startButton = this.add
-      .rectangle(cx, 500, 400, 46, 0x22c55e, 1)
+      .rectangle(cx, 585, 400, 44, 0x22c55e, 1)
       .setStrokeStyle(2, 0x16a34a)
       .setInteractive({ useHandCursor: true });
     startButton.on('pointerdown', () => {
@@ -1116,7 +1130,7 @@ export class GameScene extends Phaser.Scene {
     startButton.on('pointerover', () => startButton.setFillStyle(0x4ade80));
     startButton.on('pointerout', () => startButton.setFillStyle(0x22c55e));
     const startLabel = this.add
-      .text(cx, 500, 'НАЧАТЬ ОПЕРАЦИЮ', {
+      .text(cx, 585, 'НАЧАТЬ ОПЕРАЦИЮ', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '17px',
         fontStyle: 'bold',
@@ -1126,11 +1140,11 @@ export class GameScene extends Phaser.Scene {
 
     // Настройки, меняющие геймплей, — отдельная заметная панель
     const settingsPanel = this.add
-      .rectangle(cx, 578, 720, 64, CARD_COLOR, 1)
+      .rectangle(cx, 530, 720, 50, CARD_COLOR, 1)
       .setStrokeStyle(2, 0x334155);
 
     const difficultyBg = this.add
-      .rectangle(cx - 145, 578, 300, 40, 0x1e3a8a, 1)
+      .rectangle(cx - 145, 530, 300, 34, 0x1e3a8a, 1)
       .setStrokeStyle(2, 0x60a5fa)
       .setInteractive({ useHandCursor: true });
     difficultyBg.on('pointerover', () => difficultyBg.setFillStyle(0x1d4ed8, 1));
@@ -1140,7 +1154,7 @@ export class GameScene extends Phaser.Scene {
     });
 
     this.shopDifficultyText = this.add
-      .text(cx - 145, 578, '', {
+      .text(cx - 145, 530, '', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '15px',
         fontStyle: 'bold',
@@ -1153,7 +1167,7 @@ export class GameScene extends Phaser.Scene {
     });
 
     const autoAimBg = this.add
-      .rectangle(cx + 170, 578, 250, 40, 0x3b2f0a, 1)
+      .rectangle(cx + 170, 530, 250, 34, 0x3b2f0a, 1)
       .setStrokeStyle(2, 0xfacc15)
       .setInteractive({ useHandCursor: true });
     autoAimBg.on('pointerover', () => autoAimBg.setFillStyle(0x524010, 1));
@@ -1163,7 +1177,7 @@ export class GameScene extends Phaser.Scene {
     });
 
     this.shopAutoAimText = this.add
-      .text(cx + 170, 578, '', {
+      .text(cx + 170, 530, '', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '15px',
         fontStyle: 'bold',
@@ -1262,6 +1276,8 @@ export class GameScene extends Phaser.Scene {
   private beginMission(): void {
     this.shopOpen = false;
     this.missionStartedAt = this.time.now;
+    this.ammo = this.magazineSize();
+    this.reloadUntil = 0;
     this.setTouchControlsVisible(this.isTouch);
     // Секунда-полторы защиты на входе: враги не успевают расстрелять
     // игрока через дверной проём сразу после спавна.
@@ -1410,6 +1426,8 @@ export class GameScene extends Phaser.Scene {
 
   private selectWeapon(weaponId: WeaponId): void {
     this.selectedWeaponId = weaponId;
+    this.ammo = this.magazineSize();
+    this.reloadUntil = 0;
     this.writeString(WEAPON_SELECTED_KEY, weaponId);
     track('weapon_select', {
       weapon_id: weaponId,
@@ -1777,6 +1795,8 @@ export class GameScene extends Phaser.Scene {
     const owned = this.ownedWeapons;
     const index = owned.indexOf(this.selectedWeaponId);
     this.selectedWeaponId = owned[(index + 1) % owned.length];
+    this.ammo = this.magazineSize();
+    this.reloadUntil = 0;
     this.writeString(WEAPON_SELECTED_KEY, this.selectedWeaponId);
     track('weapon_select', {
       weapon_id: this.selectedWeaponId,
@@ -1814,6 +1834,18 @@ export class GameScene extends Phaser.Scene {
     return PLAYER_SPEED * (1 + this.upgradeLevels.speed * SPEED_PER_LEVEL);
   }
 
+  /** Патронов в магазине: база оружия + прокачка «Боекомплект». */
+  private magazineSize(): number {
+    return Math.max(
+      1,
+      Math.round(this.currentWeapon().magSize * (1 + this.upgradeLevels.magazine * 0.2)),
+    );
+  }
+
+  private startReload(time: number): void {
+    this.reloadUntil = time + this.currentWeapon().reloadMs;
+  }
+
   private movePlayer(time: number): void {
     // Джойстик имеет приоритет: его вектор уже нормализован по радиусу.
     let dx = this.touchMove.x;
@@ -1835,14 +1867,30 @@ export class GameScene extends Phaser.Scene {
       this.playerBody.setVelocity(0, 0);
     }
 
+    // Перезарядка завершилась — магазин снова полон.
+    if (this.reloadUntil > 0 && time >= this.reloadUntil) {
+      this.ammo = this.magazineSize();
+      this.reloadUntil = 0;
+    }
+
     // Выстрел: удержание пробела (автоогонь), сенсорная кнопка или клик мышью
     const firePressed =
       this.fireKey.isDown ||
       this.touchFire ||
       (!this.isTouch && this.input.activePointer.isDown);
-    if (firePressed && time - this.lastPlayerShot >= this.playerFireCooldownMs()) {
-      this.shoot();
-      this.lastPlayerShot = time;
+    if (
+      this.reloadUntil === 0 &&
+      firePressed &&
+      time - this.lastPlayerShot >= this.playerFireCooldownMs()
+    ) {
+      if (this.ammo <= 0) {
+        this.startReload(time);
+      } else {
+        this.shoot();
+        this.lastPlayerShot = time;
+        this.ammo -= 1;
+        if (this.ammo <= 0) this.startReload(time);
+      }
     }
   }
 
@@ -2822,6 +2870,7 @@ export class GameScene extends Phaser.Scene {
 
   private endGame(result: 'win' | 'defeat', reason?: string): void {
     this.gameOver = true;
+    this.resultWasWin = result === 'win';
     // Время фиксируем до обнуления missionStartedAt ниже.
     const elapsedSec = this.missionElapsedSec();
     this.playerBody.setVelocity(0, 0);
@@ -2965,21 +3014,30 @@ export class GameScene extends Phaser.Scene {
       .setOrigin(0.5, 0)
       .setScrollFactor(0)
       .setDepth(21);
+    const actionHint =
+      result === 'win'
+        ? 'ПРОБЕЛ — следующая миссия · R — заново · M — в магазин'
+        : 'ПРОБЕЛ / R — заново · M — в магазин';
     this.add
-      .text(cx, cy + 180, 'ПРОБЕЛ — следующая миссия · R — заново · M — в магазин', {
+      .text(cx, cy + 180, actionHint, {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '16px',
         fontStyle: 'bold',
-        color: '#4ade80',
+        color: result === 'win' ? '#4ade80' : '#fca5a5',
       })
       .setOrigin(0.5, 0)
       .setScrollFactor(0)
       .setDepth(21);
 
     // Дублируем действия кнопками: на телефоне клавиатуры нет.
+    // После поражения «дальше» недоступно — только повтор миссии.
     const actions = this.add.container(0, 0).setScrollFactor(0).setDepth(22);
     this.addOverlayButton(actions, cx - 230, cy + 230, 'ЗАНОВО', () => this.restartMission());
-    this.addOverlayButton(actions, cx, cy + 230, 'СЛЕДУЮЩАЯ', () => this.advanceMission());
+    if (result === 'win') {
+      this.addOverlayButton(actions, cx, cy + 230, 'СЛЕДУЮЩАЯ', () => this.advanceMission());
+    } else {
+      this.addOverlayButton(actions, cx, cy + 230, 'ПОВТОРИТЬ', () => this.restartMission());
+    }
     this.addOverlayButton(actions, cx + 230, cy + 230, 'В МАГАЗИН', () => this.openShop());
   }
 
@@ -3016,7 +3074,7 @@ export class GameScene extends Phaser.Scene {
 
   /** Компактная строка уровней прокачки для аналитики. */
   private upgradesLine(): string {
-    return `armor:${this.upgradeLevels.armor},fireRate:${this.upgradeLevels.fireRate},damage:${this.upgradeLevels.damage},speed:${this.upgradeLevels.speed}`;
+    return `armor:${this.upgradeLevels.armor},fireRate:${this.upgradeLevels.fireRate},damage:${this.upgradeLevels.damage},speed:${this.upgradeLevels.speed},magazine:${this.upgradeLevels.magazine}`;
   }
 
   private missionTimeLeftMs(): number {
@@ -3248,9 +3306,11 @@ export class GameScene extends Phaser.Scene {
       this.combo = 0;
     }
 
+    const reloading = this.reloadUntil > this.time.now;
+    const ammoLine = reloading ? '🔫 …' : `🔫 ${this.ammo}/${this.magazineSize()}`;
     const lines = [
-      `❤ ${this.hp}/${this.maxHp}   ⏱ ${this.formatTime(this.missionTimeLeftMs())}   💰 ${this.wallet}₽   ★ ${this.totalStars}`,
-      `${this.objectiveLine()}   Фаза ${this.phaseIndex + 1} · ${this.phase.name}`,
+      `❤ ${this.hp}/${this.maxHp}   ⏱ ${this.formatTime(this.missionTimeLeftMs())}   💰 ${this.wallet}₽   ${ammoLine}`,
+      `${this.contract.name} · ${this.objectiveLine()}   Фаза ${this.phaseIndex + 1} · ${this.phase.name}`,
     ];
 
     if (this.hostageDeaths > 0) {

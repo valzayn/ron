@@ -175,7 +175,7 @@ export const DIFFICULTIES: Difficulty[] = [
   },
 ];
 
-export type UpgradeId = 'armor' | 'fireRate' | 'damage' | 'speed';
+export type UpgradeId = 'armor' | 'fireRate' | 'damage' | 'speed' | 'magazine';
 
 export interface Upgrade {
   id: UpgradeId;
@@ -198,8 +198,8 @@ export const UPGRADES: Upgrade[] = [
     name: 'Броня',
     icon: '🛡',
     description: '+15 к максимальному HP',
-    basePrice: 180,
-    priceStep: 120,
+    basePrice: 320,
+    priceStep: 200,
     maxLevel: 6,
   },
   {
@@ -207,8 +207,8 @@ export const UPGRADES: Upgrade[] = [
     name: 'Скорострельность',
     icon: '⚡',
     description: '+8% к темпу огня',
-    basePrice: 230,
-    priceStep: 150,
+    basePrice: 380,
+    priceStep: 240,
     maxLevel: 6,
   },
   {
@@ -216,8 +216,8 @@ export const UPGRADES: Upgrade[] = [
     name: 'Урон',
     icon: '🎯',
     description: '+4 к урону пули',
-    basePrice: 210,
-    priceStep: 130,
+    basePrice: 360,
+    priceStep: 220,
     maxLevel: 6,
   },
   {
@@ -225,9 +225,18 @@ export const UPGRADES: Upgrade[] = [
     name: 'Скорость',
     icon: '👟',
     description: '+5% к скорости движения',
-    basePrice: 150,
-    priceStep: 100,
+    basePrice: 260,
+    priceStep: 160,
     maxLevel: 6,
+  },
+  {
+    id: 'magazine',
+    name: 'Боекомплект',
+    icon: '📦',
+    description: '+20% патронов в магазине',
+    basePrice: 300,
+    priceStep: 190,
+    maxLevel: 5,
   },
 ];
 
@@ -244,6 +253,9 @@ export interface Weapon {
   pellets: number;
   spreadRad: number;
   bulletSpeed: number;
+  /** Патронов в магазине; резерв бесконечный, но перезарядка занимает время. */
+  magSize: number;
+  reloadMs: number;
 }
 
 /**
@@ -262,30 +274,36 @@ export const WEAPONS: Weapon[] = [
     pellets: 1,
     spreadRad: 0,
     bulletSpeed: 520,
+    magSize: 12,
+    reloadMs: 900,
   },
   {
     id: 'shotgun',
     name: 'Дробовик',
     icon: '💥',
     description: '3 дробины веером',
-    price: 800,
+    price: 1600,
     damage: 15,
     cooldownMs: 650,
     pellets: 3,
     spreadRad: 0.22,
     bulletSpeed: 480,
+    magSize: 6,
+    reloadMs: 1700,
   },
   {
     id: 'smg',
     name: 'ПП',
     icon: '🔥',
     description: 'Быстрый огонь, разброс',
-    price: 650,
-    damage: 9,
-    cooldownMs: 135,
+    price: 1400,
+    damage: 8,
+    cooldownMs: 145,
     pellets: 1,
-    spreadRad: 0.1,
+    spreadRad: 0.12,
     bulletSpeed: 520,
+    magSize: 25,
+    reloadMs: 1300,
   },
 ];
 

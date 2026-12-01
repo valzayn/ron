@@ -89,8 +89,8 @@ function pickModifiers(mission: number): MissionModifier[] {
 }
 
 export function getContract(mission: number): MissionContract {
-  // Каждая шестая миссия — босс-файт, остальные типы идут по кругу.
-  const isBoss = mission > 0 && mission % 6 === 0;
+  // Каждая пятая миссия — босс-файт, остальные типы идут по кругу.
+  const isBoss = mission > 0 && mission % 5 === 0;
   const type: MissionType = isBoss
     ? 'boss'
     : MISSION_TYPES[(mission - 1) % MISSION_TYPES.length];
