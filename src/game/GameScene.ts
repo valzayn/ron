@@ -1572,6 +1572,8 @@ export class GameScene extends Phaser.Scene {
     track('auto_aim_toggle', {
       enabled: this.autoAim,
       source: this.shopOpen ? 'shop' : 'key',
+      difficulty: this.difficultyId,
+      mission_index: this.missionIndex,
     });
     this.showToast(`Автонаводка: ${this.autoAim ? 'ВКЛ' : 'ВЫКЛ'}`);
     this.updateHud();
@@ -1583,6 +1585,13 @@ export class GameScene extends Phaser.Scene {
     const next = DIFFICULTIES[(index + 1) % DIFFICULTIES.length];
     this.difficultyId = next.id;
     this.writeString(DIFFICULTY_KEY, next.id);
+    track('difficulty_change', {
+      difficulty: next.id,
+      difficulty_name: next.name,
+      source: this.shopOpen ? 'shop' : 'key',
+      mission_index: this.missionIndex,
+      wallet: this.wallet,
+    });
     this.shopMessage = `Сложность: ${next.name} — ${next.description}`;
     this.renderShop();
   }

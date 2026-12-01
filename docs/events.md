@@ -31,7 +31,8 @@
 | `upgrade_buy` | `upgrade_id`, `level`, `price`, `wallet_after`, `phase` |
 | `weapon_buy` | `weapon_id`, `price`, `wallet_after` |
 | `weapon_select` | `weapon_id`, `source`, `owned_weapons`, `phase` |
-| `auto_aim_toggle` | `enabled`, `source` |
+| `auto_aim_toggle` | `enabled`, `source`, `difficulty`, `mission_index` |
+| `difficulty_change` | `difficulty`, `difficulty_name`, `source`, `mission_index`, `wallet` |
 | `medkit_pickup` | `hp_before`, `hp_after`, `healed`, `elapsed_sec` |
 | `mission_end` | `result`, `phase`, `phase_name`, `elapsed_sec`, `hostages_evacuated`, `hostages_total`, `enemies_killed`, `enemies_total`, `money_earned`, `hp`, `hp_max`, `upgrades`, `weapon`, `auto_aim`, `mission_index`, `difficulty` |
 
@@ -107,8 +108,9 @@
 
 ### 10. `auto_aim_toggle`
 **Когда:** переключение автонаводки (`toggleAutoAim()`).
-**Параметры:** `enabled`, `source` (`key` / `shop`); `mission_id` = `none` в магазине.
-**Зачем:** бонус — сколько игроков отключают автонаводку.
+**Параметры:** `enabled`, `source` (`key` / `shop`), `difficulty`, `mission_index`;
+`mission_id` = `none` в магазине.
+**Зачем:** бонус — сколько игроков отключают автонаводку и на какой сложности.
 
 ### 11. `medkit_pickup`
 **Когда:** подобрана аптечка (`updateMedkits()`).
@@ -124,6 +126,13 @@
 `mission_index`, `difficulty`.
 **Зачем:** Q3 (где заканчивается), Q5 (после чего возвращаются), общая воронка.
 
+### 13. `difficulty_change`
+**Когда:** переключение сложности в магазине (`cycleDifficulty()` — клик по
+кнопке или клавиша `F`).
+**Параметры:** `difficulty` (`recruit` / `operator` / `veteran`), `difficulty_name`,
+`source` (`shop` / `key`), `mission_index`, `wallet`.
+**Зачем:** бонус — какую сложность выбирают и меняют ли её по ходу серии миссий.
+
 ## Как считать ответы
 
 | № | Формула |
@@ -133,6 +142,7 @@
 | Q3 | Распределение `mission_end` по `phase` и по `hostages_evacuated` (0 — до первого, ≥1 — после); либо доля `mission_end` до первого `hostage_rescued` |
 | Q4 | Топ по `upgrade_buy.upgrade_id`; топ по `weapon_buy.weapon_id` и `weapon_select.weapon_id` |
 | Q5 | `mission_start.after_defeat = true` / `mission_end.result = defeat`; медиана `time_since_last_end_sec`; доля `shop_shown(previous_result=defeat)` без последующего `mission_start` |
+| Бонус | Распределение `difficulty_change.difficulty`; доля `auto_aim_toggle.enabled=false` по сложностям |
 
 ## Где вызывать в коде
 
@@ -148,6 +158,7 @@
 | `weapon_buy` | `tryBuyWeapon()` (после списания денег) |
 | `weapon_select` | `selectWeapon()` и `cycleWeapon()` |
 | `auto_aim_toggle` | `toggleAutoAim()` |
+| `difficulty_change` | `cycleDifficulty()` |
 | `medkit_pickup` | `updateMedkits()` |
 | `mission_end` | `endGame()` |
 
