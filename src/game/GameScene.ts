@@ -161,6 +161,14 @@ const AIM_COLOR = 0xfacc15;
 const AIM_LOCK_COLOR = 0xf87171;
 const AUTO_AIM_RANGE = 520;
 
+// ---- Сенсорное управление ----
+const JOYSTICK_RADIUS = 70;
+const JOYSTICK_KNOB_RADIUS = 30;
+const TOUCH_FIRE_RADIUS = 58;
+const TOUCH_WEAPON_RADIUS = 40;
+const TOUCH_ACTION_RADIUS = 40;
+const TOUCH_PAUSE_RADIUS = 22;
+
 // ---- Фазы ----
 const PHASE_BANNER_MS = 2500;
 
@@ -365,9 +373,15 @@ export class GameScene extends Phaser.Scene {
   private touchControls?: Phaser.GameObjects.Container;
   private touchZone?: Phaser.GameObjects.Zone;
   private touchButtons: Phaser.GameObjects.Arc[] = [];
+  private joystickBase?: Phaser.GameObjects.Arc;
   private joystickKnob?: Phaser.GameObjects.Arc;
+  private joystickHint?: Phaser.GameObjects.Container;
   private joystickBaseX = 0;
   private joystickBaseY = 0;
+  private touchWeaponIcon?: Phaser.GameObjects.Text;
+  private touchWeaponLabel?: Phaser.GameObjects.Text;
+  private lastLayoutWidth = 0;
+  private lastLayoutHeight = 0;
 
   constructor() {
     super('GameScene');
@@ -386,6 +400,13 @@ export class GameScene extends Phaser.Scene {
   }
 
   create(): void {
+    // Поворот экрана на телефоне: canvas уже RESIZE, а HUD и кнопки
+    // нужно перестроить под новые размеры.
+    this.scale.on(Phaser.Scale.Events.RESIZE, this.handleResize, this);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.scale.off(Phaser.Scale.Events.RESIZE, this.handleResize, this);
+    });
+
     // Важно: сцена переиспользуется при рестарте, поля класса
     // нужно сбрасывать здесь, иначе игра «зависает» после R.
     setMissionId(null);
@@ -423,7 +444,13 @@ export class GameScene extends Phaser.Scene {
     this.joystickPointerId = null;
     this.touchControls = undefined;
     this.touchZone = undefined;
+    this.joystickBase = undefined;
     this.joystickKnob = undefined;
+    this.joystickHint = undefined;
+    this.touchWeaponIcon = undefined;
+    this.touchWeaponLabel = undefined;
+    this.lastLayoutWidth = 0;
+    this.lastLayoutHeight = 0;
     this.shopCards = [];
     this.shopWeaponButtons = [];
     this.moneyEarned = 0;
@@ -688,7 +715,7 @@ export class GameScene extends Phaser.Scene {
 
     // HUD: компактная панель вместо простыни текста
     this.hudPanel = this.add
-      .rectangle(16, 12, 360, 84, 0x0b1220, 0.5)
+      .rectangle(16, 12, this.hudPanelWidth(), this.hudPanelHeight(), 0x0b1220, 0.5)
       .setOrigin(0)
       .setStrokeStyle(1, 0x334155, 0.6)
       .setScrollFactor(0)
@@ -696,9 +723,10 @@ export class GameScene extends Phaser.Scene {
     this.hudText = this.add
       .text(30, 22, '', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '15px',
+        fontSize: this.hudFontSize(),
         color: '#ffffff',
-        lineSpacing: 6,
+        lineSpacing: this.isTouch ? 4 : 6,
+        wordWrap: { width: this.hudTextWrapWidth() },
       })
       .setScrollFactor(0)
       .setDepth(10);
@@ -728,14 +756,14 @@ export class GameScene extends Phaser.Scene {
 
     // Всплывающее сообщение (переключение автонаводки и оружия)
     this.toastText = this.add
-      .text(this.scale.width / 2, 590, '', {
+      .text(this.scale.width / 2, this.toastY(), '', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '18px',
+        fontSize: this.isTouch ? '16px' : '18px',
         color: '#ffffff',
         backgroundColor: '#111827',
         padding: { x: 12, y: 6 },
         align: 'center',
-        wordWrap: { width: 700 },
+        wordWrap: { width: this.toastWrapWidth() },
       })
       .setOrigin(0.5)
       .setScrollFactor(0)
@@ -770,6 +798,8 @@ export class GameScene extends Phaser.Scene {
       this.shopContainer.setVisible(false);
       this.beginMission();
     }
+    this.lastLayoutWidth = this.scale.width;
+    this.lastLayoutHeight = this.scale.height;
     this.updateHud();
   }
 
@@ -952,73 +982,173 @@ export class GameScene extends Phaser.Scene {
   }
 
   // ---------------------------------------------------------------------------
+  // Адаптивная раскладка
+  // ---------------------------------------------------------------------------
+
+  private hudPanelWidth(): number {
+    return Math.min(360, this.scale.width - 24);
+  }
+
+  private hudPanelHeight(): number {
+    return this.isTouch ? 100 : 84;
+  }
+
+  private hudFontSize(): string {
+    return this.isTouch ? '13px' : '15px';
+  }
+
+  private hudTextWrapWidth(): number {
+    return this.hudPanelWidth() - 24;
+  }
+
+  private toastWrapWidth(): number {
+    return Math.min(700, this.scale.width - 32);
+  }
+
+  private toastY(): number {
+    return this.isTouch ? Math.round(this.scale.height * 0.3) : 590;
+  }
+
+  /** Поворот телефона или изменение окна: перестраиваем только UI. */
+  private handleResize(gameSize: Phaser.Structs.Size): void {
+    const width = Math.round(gameSize.width);
+    const height = Math.round(gameSize.height);
+    if (width === this.lastLayoutWidth && height === this.lastLayoutHeight) return;
+
+    this.lastLayoutWidth = width;
+    this.lastLayoutHeight = height;
+    this.cameras.main.setSize(width, height);
+
+    this.hudPanel?.setDisplaySize(this.hudPanelWidth(), this.hudPanelHeight());
+    this.hudText?.setFontSize(this.hudFontSize()).setWordWrapWidth(this.hudTextWrapWidth());
+    this.phaseBanner?.setPosition(width / 2, height / 3);
+    this.toastText
+      ?.setPosition(width / 2, this.toastY())
+      .setWordWrapWidth(this.toastWrapWidth());
+
+    if (this.shopContainer) {
+      this.shopContainer.destroy(true);
+      this.shopCards = [];
+      this.shopWeaponButtons = [];
+      this.createShop();
+      this.shopContainer.setVisible(this.shopOpen);
+    }
+
+    if (this.pauseContainer) {
+      this.pauseContainer.destroy(true);
+      this.createPauseOverlay();
+      this.pauseContainer.setVisible(this.paused);
+    }
+
+    if (this.isTouch) {
+      this.destroyTouchControls();
+      this.createTouchControls();
+      this.setTouchControlsVisible(this.missionInputActive());
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Магазин
   // ---------------------------------------------------------------------------
 
   private createShop(): void {
-    const cx = this.scale.width / 2;
-    const panelW = 800;
-    const panelH = 620;
+    const width = this.scale.width;
+    const height = this.scale.height;
+    const cx = width / 2;
+    const compact = width < 900 || height < 640;
+    const short = compact && height < 480;
+    const panelW = compact ? Math.max(300, width - 16) : 800;
+    const panelH = compact ? Math.max(260, height - 16) : 620;
+    const panelY = height / 2;
+    const panelTop = panelY - panelH / 2;
+    const innerW = panelW - 24;
     const container = this.add.container(0, 0).setScrollFactor(0).setDepth(30);
 
     // Затемняем мир под магазином, чтобы не просвечивали стены
-    const backdrop = this.add.rectangle(
-      cx,
-      this.scale.height / 2,
-      this.scale.width,
-      this.scale.height,
-      0x0f172a,
-      0.985,
-    );
+    const backdrop = this.add.rectangle(cx, panelY, width, height, 0x0f172a, 0.985);
 
     const panel = this.add
-      .rectangle(cx, this.scale.height / 2, panelW, panelH, SHOP_PANEL_COLOR, 0.97)
+      .rectangle(cx, panelY, panelW, panelH, SHOP_PANEL_COLOR, 0.97)
       .setStrokeStyle(2, 0x334155);
     const title = this.add
-      .text(cx, 32, `ОПЕРАЦИЯ №${this.missionIndex} — ${this.contract.name}`, {
+      .text(cx, compact ? panelTop + (short ? 14 : 20) : 32, `ОПЕРАЦИЯ №${this.missionIndex} — ${this.contract.name}`, {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '24px',
+        fontSize: compact ? '18px' : '24px',
         fontStyle: 'bold',
         color: '#ffffff',
+        align: 'center',
+        wordWrap: { width: panelW - 32 },
       })
       .setOrigin(0.5);
 
     // Сброс прогресса: два клика подряд, чтобы не нажать случайно
     this.resetText = this.add
-      .text(cx + panelW / 2 - 20, 32, 'СБРОСИТЬ ПРОГРЕСС', {
-        fontFamily: 'system-ui, sans-serif',
-        fontSize: '11px',
-        color: '#f87171',
-      })
-      .setOrigin(1, 0.5)
+      .text(
+        compact ? cx : cx + panelW / 2 - 20,
+        compact ? height - 10 : 32,
+        'СБРОСИТЬ ПРОГРЕСС',
+        {
+          fontFamily: 'system-ui, sans-serif',
+          fontSize: compact ? '10px' : '11px',
+          color: '#f87171',
+        },
+      )
+      .setOrigin(compact ? 0.5 : 1, compact ? 1 : 0.5)
       .setInteractive({ useHandCursor: true });
     this.resetText.on('pointerdown', () => {
       if (this.shopOpen) this.requestReset();
     });
 
     this.shopWalletText = this.add
-      .text(cx, 62, '', {
+      .text(cx, compact ? panelTop + (short ? 32 : 42) : 62, '', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '16px',
+        fontSize: compact ? '13px' : '16px',
         color: '#cbd5e1',
       })
       .setOrigin(0.5);
 
     container.add([backdrop, panel, title, this.resetText, this.shopWalletText]);
 
-    // Карточки апгрейдов 2×2 + пятая снизу слева (боекомплект)
-    const cardCenters = [
-      { x: cx - 185, y: 140 },
-      { x: cx + 185, y: 140 },
-      { x: cx - 185, y: 238 },
-      { x: cx + 185, y: 238 },
-      { x: cx - 185, y: 336 },
-    ];
+    // Карточки апгрейдов: на телефоне сетка подстраивается под ширину.
+    const cardGap = 6;
+    const cardH = compact ? (short ? 64 : 86) : CARD_H;
+    const cols = compact ? (innerW >= 580 ? 5 : innerW >= 430 ? 3 : 2) : 5;
+    const cardW = compact ? (innerW - cardGap * (cols - 1)) / cols : CARD_W;
+    const cardsTop = compact ? panelTop + (short ? 48 : 62) : 0;
+    const cardCenters: Array<{ x: number; y: number }> = [];
+
+    if (compact) {
+      for (let i = 0; i < UPGRADES.length; i += 1) {
+        const row = Math.floor(i / cols);
+        const col = i % cols;
+        const rowCount = Math.min(cols, UPGRADES.length - row * cols);
+        const rowWidth = rowCount * cardW + (rowCount - 1) * cardGap;
+        cardCenters.push({
+          x: cx - rowWidth / 2 + cardW / 2 + col * (cardW + cardGap),
+          y: cardsTop + cardH / 2 + row * (cardH + cardGap),
+        });
+      }
+    } else {
+      cardCenters.push(
+        { x: cx - 185, y: 140 },
+        { x: cx + 185, y: 140 },
+        { x: cx - 185, y: 238 },
+        { x: cx + 185, y: 238 },
+        { x: cx - 185, y: 336 },
+      );
+    }
 
     UPGRADES.forEach((upgrade, index) => {
       const pos = cardCenters[index];
+      const left = pos.x - cardW / 2;
+      const iconX = compact ? left + Math.min(22, cardW * 0.16) : pos.x - 135;
+      const textX = compact ? left + Math.min(46, cardW * 0.32) : pos.x - 95;
+      const nameSize = compact ? (cardW < 150 ? 10 : 12) : 17;
+      const descSize = compact ? 10 : 12;
+      const showDescription = !compact || cardW >= 200;
+
       const background = this.add
-        .rectangle(pos.x, pos.y, CARD_W, CARD_H, CARD_COLOR, 1)
+        .rectangle(pos.x, pos.y, cardW, cardH, CARD_COLOR, 1)
         .setStrokeStyle(2, CARD_STROKE)
         .setInteractive({ useHandCursor: true });
       background.on('pointerdown', () => {
@@ -1028,34 +1158,39 @@ export class GameScene extends Phaser.Scene {
       background.on('pointerout', () => this.renderShop());
 
       const icon = this.add
-        .text(pos.x - 135, pos.y - 4, upgrade.icon, {
+        .text(iconX, pos.y - (compact ? 2 : 4), upgrade.icon, {
           fontFamily: 'system-ui, sans-serif',
-          fontSize: '34px',
+          fontSize: compact ? (short ? '18px' : '24px') : '34px',
         })
         .setOrigin(0.5);
 
-      const name = this.add.text(pos.x - 95, pos.y - 38, upgrade.name, {
+      const name = this.add.text(textX, pos.y - (compact ? cardH / 2 - 10 : 38), upgrade.name, {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '17px',
+        fontSize: `${nameSize}px`,
         fontStyle: 'bold',
         color: '#ffffff',
       });
 
-      const description = this.add.text(pos.x - 95, pos.y - 16, upgrade.description, {
-        fontFamily: 'system-ui, sans-serif',
-        fontSize: '12px',
-        color: '#94a3b8',
-      });
+      const description = this.add.text(
+        textX,
+        pos.y - (compact ? 12 : 16),
+        showDescription ? upgrade.description : '',
+        {
+          fontFamily: 'system-ui, sans-serif',
+          fontSize: `${descSize}px`,
+          color: '#94a3b8',
+        },
+      );
 
-      const pips = this.add.text(pos.x - 95, pos.y + 6, '', {
+      const pips = this.add.text(textX, pos.y + (compact ? (short ? -2 : 8) : 6), '', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '13px',
+        fontSize: compact ? '10px' : '13px',
         color: '#facc15',
       });
 
-      const price = this.add.text(pos.x - 95, pos.y + 26, '', {
+      const price = this.add.text(textX, pos.y + (compact ? (short ? 16 : cardH / 2 - 20) : 26), '', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '15px',
+        fontSize: compact ? '11px' : '15px',
         color: '#4ade80',
       });
 
@@ -1064,21 +1199,32 @@ export class GameScene extends Phaser.Scene {
     });
 
     // Арсенал: 3 кнопки оружия
+    const cardsBottom = compact
+      ? cardCenters[cardCenters.length - 1].y + cardH / 2
+      : 382;
+    const weaponsLabelY = compact ? cardsBottom + (short ? 10 : 14) : 404;
+    const weaponH = compact ? (short ? 36 : 44) : WEAPON_BUTTON_H;
+    const weaponY = compact ? weaponsLabelY + 22 : 440;
+    const weaponGap = compact ? 6 : 20;
+    const weaponW = compact
+      ? Math.min(260, (innerW - 2 * weaponGap) / 3)
+      : WEAPON_BUTTON_W;
+
     const weaponsLabel = this.add
-      .text(cx, 404, 'ОРУЖИЕ', {
+      .text(cx, weaponsLabelY, 'ОРУЖИЕ', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '14px',
+        fontSize: compact ? '11px' : '14px',
         color: '#cbd5e1',
       })
       .setOrigin(0.5);
     container.add(weaponsLabel);
 
-    const weaponCenters = [cx - 240, cx, cx + 240];
     WEAPONS.forEach((weapon, index) => {
-      const x = weaponCenters[index];
-      const y = 440;
+      const x = cx + (index - 1) * (weaponW + weaponGap);
+      const y = weaponY;
+      const left = x - weaponW / 2;
       const background = this.add
-        .rectangle(x, y, WEAPON_BUTTON_W, WEAPON_BUTTON_H, CARD_COLOR, 1)
+        .rectangle(x, y, weaponW, weaponH, CARD_COLOR, 1)
         .setStrokeStyle(2, CARD_STROKE)
         .setInteractive({ useHandCursor: true });
       background.on('pointerdown', () => {
@@ -1088,22 +1234,22 @@ export class GameScene extends Phaser.Scene {
       background.on('pointerout', () => this.renderShop());
 
       const icon = this.add
-        .text(x - 85, y, weapon.icon, {
+        .text(compact ? left + 24 : x - 85, y, weapon.icon, {
           fontFamily: 'system-ui, sans-serif',
-          fontSize: '24px',
+          fontSize: compact ? '18px' : '24px',
         })
         .setOrigin(0.5);
 
-      const name = this.add.text(x - 55, y - 24, weapon.name, {
+      const name = this.add.text(compact ? left + 44 : x - 55, y - (compact ? 14 : 24), weapon.name, {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '14px',
+        fontSize: compact ? '12px' : '14px',
         fontStyle: 'bold',
         color: '#ffffff',
       });
 
-      const status = this.add.text(x - 55, y + 1, '', {
+      const status = this.add.text(compact ? left + 44 : x - 55, y + (compact ? 6 : 1), '', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '12px',
+        fontSize: compact ? '10px' : '12px',
         color: '#4ade80',
       });
 
@@ -1111,17 +1257,43 @@ export class GameScene extends Phaser.Scene {
       this.shopWeaponButtons.push({ weaponId: weapon.id, background, status });
     });
 
+    const stackedSettings = compact && innerW < 430;
+    const splitSettings = compact && !stackedSettings && innerW < 700;
+    const settingsY = compact ? weaponY + weaponH / 2 + (short ? 30 : 36) : 530;
+    const settingsPanelW = compact ? Math.min(innerW, 720) : 720;
+    const difficultyW = splitSettings
+      ? (innerW - 8) / 2
+      : compact
+        ? Math.min(300, innerW - 12)
+        : 300;
+    const autoAimW = splitSettings
+      ? (innerW - 8) / 2
+      : compact
+        ? Math.min(250, innerW - 12)
+        : 250;
+    const difficultyX = stackedSettings ? cx : cx - (compact ? innerW / 4 : 145);
+    const autoAimX = stackedSettings ? cx : cx + (compact ? innerW / 4 : 170);
+    const difficultyY = settingsY;
+    const autoAimY = stackedSettings ? settingsY + 40 : settingsY;
+    const settingsBottom = stackedSettings ? autoAimY + 17 : settingsY + 25;
+    const messageY = compact ? settingsBottom + (short ? 12 : 16) : 490;
+    const startY = compact ? height - (short ? 46 : 48) : 585;
+    const startW = compact ? Math.min(400, panelW - 40) : 400;
+    const startH = compact ? 42 : 44;
+
     this.shopMessageText = this.add
-      .text(cx, 490, '', {
+      .text(cx, messageY, '', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '15px',
+        fontSize: compact ? '13px' : '15px',
         color: '#fca5a5',
+        align: 'center',
+        wordWrap: { width: panelW - 32 },
       })
       .setOrigin(0.5);
     container.add(this.shopMessageText);
 
     const startButton = this.add
-      .rectangle(cx, 585, 400, 44, 0x22c55e, 1)
+      .rectangle(cx, startY, startW, startH, 0x22c55e, 1)
       .setStrokeStyle(2, 0x16a34a)
       .setInteractive({ useHandCursor: true });
     startButton.on('pointerdown', () => {
@@ -1130,9 +1302,9 @@ export class GameScene extends Phaser.Scene {
     startButton.on('pointerover', () => startButton.setFillStyle(0x4ade80));
     startButton.on('pointerout', () => startButton.setFillStyle(0x22c55e));
     const startLabel = this.add
-      .text(cx, 585, 'НАЧАТЬ ОПЕРАЦИЮ', {
+      .text(cx, startY, 'НАЧАТЬ ОПЕРАЦИЮ', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '17px',
+        fontSize: compact ? '15px' : '17px',
         fontStyle: 'bold',
         color: '#052e16',
       })
@@ -1140,11 +1312,18 @@ export class GameScene extends Phaser.Scene {
 
     // Настройки, меняющие геймплей, — отдельная заметная панель
     const settingsPanel = this.add
-      .rectangle(cx, 530, 720, 50, CARD_COLOR, 1)
+      .rectangle(
+        cx,
+        stackedSettings ? settingsY + 20 : settingsY,
+        settingsPanelW,
+        stackedSettings ? 76 : 50,
+        CARD_COLOR,
+        1,
+      )
       .setStrokeStyle(2, 0x334155);
 
     const difficultyBg = this.add
-      .rectangle(cx - 145, 530, 300, 34, 0x1e3a8a, 1)
+      .rectangle(difficultyX, difficultyY, difficultyW, 34, 0x1e3a8a, 1)
       .setStrokeStyle(2, 0x60a5fa)
       .setInteractive({ useHandCursor: true });
     difficultyBg.on('pointerover', () => difficultyBg.setFillStyle(0x1d4ed8, 1));
@@ -1154,9 +1333,9 @@ export class GameScene extends Phaser.Scene {
     });
 
     this.shopDifficultyText = this.add
-      .text(cx - 145, 530, '', {
+      .text(difficultyX, difficultyY, '', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '15px',
+        fontSize: compact ? '13px' : '15px',
         fontStyle: 'bold',
         color: '#ffffff',
       })
@@ -1167,7 +1346,7 @@ export class GameScene extends Phaser.Scene {
     });
 
     const autoAimBg = this.add
-      .rectangle(cx + 170, 530, 250, 34, 0x3b2f0a, 1)
+      .rectangle(autoAimX, autoAimY, autoAimW, 34, 0x3b2f0a, 1)
       .setStrokeStyle(2, 0xfacc15)
       .setInteractive({ useHandCursor: true });
     autoAimBg.on('pointerover', () => autoAimBg.setFillStyle(0x524010, 1));
@@ -1177,9 +1356,9 @@ export class GameScene extends Phaser.Scene {
     });
 
     this.shopAutoAimText = this.add
-      .text(cx + 170, 530, '', {
+      .text(autoAimX, autoAimY, '', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '15px',
+        fontSize: compact ? '13px' : '15px',
         fontStyle: 'bold',
         color: '#facc15',
       })
@@ -1318,7 +1497,7 @@ export class GameScene extends Phaser.Scene {
       if (this.gameOver || this.shopOpen) return;
       this.showToast(
         this.isTouch
-          ? 'Стик — идти · ОГОНЬ — стрелять'
+          ? 'Стик — идти · ОГОНЬ — стрелять · 🔫 — оружие'
           : 'ПРОБЕЛ или клик — огонь · E — забрать заложника',
       );
     });
@@ -1487,50 +1666,55 @@ export class GameScene extends Phaser.Scene {
   // ---------------------------------------------------------------------------
 
   private createPauseOverlay(): void {
+    const width = this.scale.width;
+    const height = this.scale.height;
+    const cx = width / 2;
+    const cy = height / 2;
+    const compact = width < 560 || height < 500;
     const container = this.add.container(0, 0).setScrollFactor(0).setDepth(25);
-    const dim = this.add.rectangle(
-      this.scale.width / 2,
-      this.scale.height / 2,
-      this.scale.width,
-      this.scale.height,
-      0x000000,
-      0.65,
-    );
+    const dim = this.add.rectangle(cx, cy, width, height, 0x000000, 0.65);
     const title = this.add
-      .text(this.scale.width / 2, this.scale.height / 2 - 40, 'ПАУЗА', {
+      .text(cx, cy + (compact ? -78 : -40), 'ПАУЗА', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '52px',
+        fontSize: compact ? '36px' : '52px',
         fontStyle: 'bold',
         color: '#ffffff',
       })
       .setOrigin(0.5);
     const hint = this.add
-      .text(
-        this.scale.width / 2,
-        this.scale.height / 2 + 30,
-        this.isTouch ? '' : 'P или Esc — продолжить',
-        {
-          fontFamily: 'system-ui, sans-serif',
-          fontSize: '18px',
-          color: '#cbd5e1',
-        },
-      )
+      .text(cx, cy + (compact ? -34 : 30), this.isTouch ? '' : 'P или Esc — продолжить', {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: compact ? '14px' : '18px',
+        color: '#cbd5e1',
+      })
       .setOrigin(0.5);
 
     container.add([dim, title, hint]);
 
-    this.addOverlayButton(container, this.scale.width / 2, this.scale.height / 2 + 90, 'ПРОДОЛЖИТЬ', () => {
+    const firstY = cy + (compact ? 18 : 90);
+    const step = compact ? 50 : 54;
+    const buttonW = this.overlayButtonWidth();
+    const buttonFont = this.overlayButtonFont();
+    this.addOverlayButton(container, cx, firstY, 'ПРОДОЛЖИТЬ', () => {
       if (this.paused) this.resumeGame();
-    });
-    this.addOverlayButton(container, this.scale.width / 2, this.scale.height / 2 + 144, 'ЗАНОВО', () => {
+    }, buttonW, buttonFont);
+    this.addOverlayButton(container, cx, firstY + step, 'ЗАНОВО', () => {
       if (this.paused) this.restartMission();
-    });
-    this.addOverlayButton(container, this.scale.width / 2, this.scale.height / 2 + 198, 'В МАГАЗИН', () => {
+    }, buttonW, buttonFont);
+    this.addOverlayButton(container, cx, firstY + step * 2, 'В МАГАЗИН', () => {
       if (this.paused) this.openShop();
-    });
+    }, buttonW, buttonFont);
 
     container.setVisible(false);
     this.pauseContainer = container;
+  }
+
+  private overlayButtonWidth(): number {
+    return this.scale.width < 560 ? 200 : 210;
+  }
+
+  private overlayButtonFont(): number {
+    return this.scale.width < 560 ? 13 : 17;
   }
 
   /**
@@ -1543,18 +1727,20 @@ export class GameScene extends Phaser.Scene {
     y: number,
     label: string,
     onClick: () => void,
+    width = 210,
+    fontSize = 17,
   ): void {
     // scrollFactor(0) обязателен каждому ребёнку: Phaser считает попадание
     // по scrollFactor самого объекта, а не контейнера, иначе клики «уезжают».
     const bg = this.add
-      .rectangle(x, y, 210, 44, 0x1f2937, 0.95)
+      .rectangle(x, y, width, 44, 0x1f2937, 0.95)
       .setStrokeStyle(1, 0x64748b, 0.9)
       .setScrollFactor(0)
       .setInteractive({ useHandCursor: true });
     const text = this.add
       .text(x, y, label, {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '17px',
+        fontSize: `${fontSize}px`,
         fontStyle: 'bold',
         color: '#e2e8f0',
       })
@@ -1622,42 +1808,74 @@ export class GameScene extends Phaser.Scene {
   // ---------------------------------------------------------------------------
 
   private createTouchControls(): void {
-    this.input.addPointer(2);
-
     const width = this.scale.width;
     const height = this.scale.height;
     const container = this.add.container(0, 0).setScrollFactor(0).setDepth(14);
 
-    this.joystickBaseX = 110;
-    this.joystickBaseY = height - 110;
-    const base = this.add
-      .circle(this.joystickBaseX, this.joystickBaseY, 62, 0x1e293b, 0.55)
-      .setStrokeStyle(2, 0x94a3b8, 0.4);
-    this.joystickKnob = this.add.circle(
-      this.joystickBaseX,
-      this.joystickBaseY,
-      26,
-      0x38bdf8,
-      0.8,
-    );
+    // Джойстик «плавающий»: база появляется под пальцем в левой части
+    // экрана, поэтому не зависит от размера ладони и положения руки.
+    const hintX = 78;
+    const hintY = height - 78;
+    const hintCircle = this.add
+      .circle(0, 0, JOYSTICK_RADIUS * 0.5, 0x1e293b, 0.35)
+      .setStrokeStyle(2, 0x94a3b8, 0.35);
+    const hintLabel = this.add
+      .text(0, 0, 'СТИК', {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '10px',
+        color: '#cbd5e1',
+      })
+      .setOrigin(0.5);
+    this.joystickHint = this.add.container(hintX, hintY, [hintCircle, hintLabel]);
 
+    this.joystickBase = this.add
+      .circle(0, 0, JOYSTICK_RADIUS, 0x1e293b, 0.55)
+      .setStrokeStyle(2, 0x94a3b8, 0.4)
+      .setVisible(false);
+    this.joystickKnob = this.add
+      .circle(0, 0, JOYSTICK_KNOB_RADIUS, 0x38bdf8, 0.8)
+      .setVisible(false);
+
+    const fireX = width - 86;
+    const fireY = height - 86;
     const fire = this.add
-      .circle(width - 100, height - 100, 48, 0xef4444, 0.3)
+      .circle(fireX, fireY, TOUCH_FIRE_RADIUS, 0xef4444, 0.34)
       .setStrokeStyle(2, 0xef4444, 0.8);
     const fireLabel = this.add
-      .text(width - 100, height - 100, 'ОГОНЬ', {
+      .text(fireX, fireY, 'ОГОНЬ', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '14px',
+        fontSize: '15px',
         fontStyle: 'bold',
         color: '#ffffff',
       })
       .setOrigin(0.5);
 
+    const weaponX = width - 196;
+    const weaponY = height - 78;
+    const weapon = this.add
+      .circle(weaponX, weaponY, TOUCH_WEAPON_RADIUS, 0x1d4ed8, 0.34)
+      .setStrokeStyle(2, 0x60a5fa, 0.85);
+    this.touchWeaponIcon = this.add
+      .text(weaponX, weaponY - 7, this.currentWeapon().icon, {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '21px',
+      })
+      .setOrigin(0.5);
+    this.touchWeaponLabel = this.add
+      .text(weaponX, weaponY + 20, this.currentWeapon().name, {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '9px',
+        color: '#ffffff',
+      })
+      .setOrigin(0.5);
+
+    const actionX = width - 86;
+    const actionY = height - 206;
     const interact = this.add
-      .circle(width - 100, height - 210, 34, 0x22c55e, 0.3)
+      .circle(actionX, actionY, TOUCH_ACTION_RADIUS, 0x22c55e, 0.3)
       .setStrokeStyle(2, 0x22c55e, 0.8);
     const interactLabel = this.add
-      .text(width - 100, height - 210, 'E', {
+      .text(actionX, actionY, 'E', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '18px',
         fontStyle: 'bold',
@@ -1665,11 +1883,15 @@ export class GameScene extends Phaser.Scene {
       })
       .setOrigin(0.5);
 
+    const pauseX = width - 34;
+    // На узком экране HUD занимает почти всю ширину — пауза уходит под него.
+    const pauseOverlapsHud = pauseX - TOUCH_PAUSE_RADIUS < 16 + this.hudPanelWidth();
+    const pauseY = pauseOverlapsHud ? this.hudPanelHeight() + 12 + TOUCH_PAUSE_RADIUS : 34;
     const pause = this.add
-      .circle(width - 40, 32, 20, 0x0b1220, 0.75)
+      .circle(pauseX, pauseY, TOUCH_PAUSE_RADIUS, 0x0b1220, 0.75)
       .setStrokeStyle(1, 0x94a3b8, 0.8);
     const pauseLabel = this.add
-      .text(width - 40, 32, 'II', {
+      .text(pauseX, pauseY, 'II', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '13px',
         fontStyle: 'bold',
@@ -1677,7 +1899,7 @@ export class GameScene extends Phaser.Scene {
       })
       .setOrigin(0.5);
 
-    this.touchButtons = [fire, interact, pause];
+    this.touchButtons = [fire, interact, weapon, pause];
 
     fire.on('pointerdown', () => {
       if (this.missionInputActive()) this.touchFire = true;
@@ -1693,19 +1915,25 @@ export class GameScene extends Phaser.Scene {
       if (this.missionInputActive()) this.touchInteract = true;
     });
 
+    weapon.on('pointerdown', () => {
+      if (this.missionInputActive()) this.cycleWeapon();
+    });
+
     pause.on('pointerdown', () => {
       if (this.shopOpen || this.gameOver) return;
       if (this.paused) this.resumeGame();
       else this.pauseGame();
     });
 
+    // Левая часть экрана — зона стика. Правая занята кнопками.
     this.touchZone = this.add
-      .zone(0, 0, width / 2, height)
+      .zone(0, 0, width * 0.62, height)
       .setOrigin(0)
       .setScrollFactor(0);
     this.touchZone.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       if (!this.missionInputActive()) return;
       this.joystickPointerId = pointer.id;
+      this.placeJoystick(pointer.x, pointer.y);
       this.updateJoystick(pointer);
     });
     this.touchZone.on('pointermove', (pointer: Phaser.Input.Pointer) => {
@@ -1718,10 +1946,14 @@ export class GameScene extends Phaser.Scene {
     this.touchZone.on('pointerupoutside', release);
 
     container.add([
-      base,
+      this.joystickHint,
+      this.joystickBase,
       this.joystickKnob,
       fire,
       fireLabel,
+      weapon,
+      this.touchWeaponIcon,
+      this.touchWeaponLabel,
       interact,
       interactLabel,
       pause,
@@ -1736,6 +1968,33 @@ export class GameScene extends Phaser.Scene {
 
     this.touchControls = container;
     this.setTouchControlsVisible(false);
+  }
+
+  private destroyTouchControls(): void {
+    this.touchControls?.destroy(true);
+    this.touchZone?.destroy();
+    this.touchControls = undefined;
+    this.touchZone = undefined;
+    this.joystickBase = undefined;
+    this.joystickKnob = undefined;
+    this.joystickHint = undefined;
+    this.touchWeaponIcon = undefined;
+    this.touchWeaponLabel = undefined;
+    this.touchButtons = [];
+    this.joystickPointerId = null;
+    this.touchMove = { x: 0, y: 0 };
+    this.touchFire = false;
+    this.touchInteract = false;
+  }
+
+  private placeJoystick(x: number, y: number): void {
+    const radius = JOYSTICK_RADIUS;
+    const maxX = Math.min(this.scale.width * 0.62, this.scale.width) - radius;
+    this.joystickBaseX = Phaser.Math.Clamp(x, radius, Math.max(radius, maxX));
+    this.joystickBaseY = Phaser.Math.Clamp(y, radius, this.scale.height - radius);
+    this.joystickBase?.setPosition(this.joystickBaseX, this.joystickBaseY).setVisible(true);
+    this.joystickKnob?.setPosition(this.joystickBaseX, this.joystickBaseY).setVisible(true);
+    this.joystickHint?.setVisible(false);
   }
 
   private missionInputActive(): boolean {
@@ -1757,6 +2016,7 @@ export class GameScene extends Phaser.Scene {
 
     if (!visible) {
       this.touchFire = false;
+      this.touchInteract = false;
       this.resetJoystick();
     }
   }
@@ -1764,7 +2024,7 @@ export class GameScene extends Phaser.Scene {
   private updateJoystick(pointer: Phaser.Input.Pointer): void {
     const dx = pointer.x - this.joystickBaseX;
     const dy = pointer.y - this.joystickBaseY;
-    const max = 62;
+    const max = JOYSTICK_RADIUS;
     const distance = Math.hypot(dx, dy);
     const scale = distance > max ? max / distance : 1;
 
@@ -1781,7 +2041,9 @@ export class GameScene extends Phaser.Scene {
   private resetJoystick(): void {
     this.joystickPointerId = null;
     this.touchMove = { x: 0, y: 0 };
-    this.joystickKnob?.setPosition(this.joystickBaseX, this.joystickBaseY);
+    this.joystickBase?.setVisible(false);
+    this.joystickKnob?.setVisible(false);
+    this.joystickHint?.setVisible(true);
   }
 
   private interactPressed(): boolean {
@@ -1793,6 +2055,11 @@ export class GameScene extends Phaser.Scene {
 
   private cycleWeapon(): void {
     const owned = this.ownedWeapons;
+    if (owned.length <= 1) {
+      this.showToast('Купите второе оружие в магазине');
+      return;
+    }
+
     const index = owned.indexOf(this.selectedWeaponId);
     this.selectedWeaponId = owned[(index + 1) % owned.length];
     this.ammo = this.magazineSize();
@@ -1804,6 +2071,8 @@ export class GameScene extends Phaser.Scene {
       owned_weapons: owned.join(','),
       phase: this.phaseIndex + 1,
     });
+    this.touchWeaponIcon?.setText(this.currentWeapon().icon);
+    this.touchWeaponLabel?.setText(this.currentWeapon().name);
     this.showToast(`Оружие: ${this.currentWeapon().name}`);
     this.updateHud();
   }
@@ -2877,6 +3146,7 @@ export class GameScene extends Phaser.Scene {
     this.pickupHint.setVisible(false);
     this.goalPointer.setVisible(false);
     this.hudPanel.setVisible(false);
+    this.hudText.setVisible(false);
     this.caseCarrier?.setVisible(false);
     this.hideBossHud();
     this.setTouchControlsVisible(false);
@@ -2946,70 +3216,83 @@ export class GameScene extends Phaser.Scene {
         : '';
     const cx = this.scale.width / 2;
     const cy = this.scale.height / 2;
+    const tight = this.scale.height < 560;
+    const narrow = this.scale.width < 720;
+    const compact = tight || narrow;
+    const wrap = Math.max(200, Math.min(760, this.scale.width - 32));
+    const layout = tight
+      ? { title: -92, stars: -58, subtitle: -28, hint: 14, death: 44, total: 70, action: 94, buttons: 124 }
+      : compact
+        ? { title: -150, stars: -110, subtitle: -68, hint: 42, death: 82, total: 110, action: 138, buttons: 174 }
+        : { title: -96, stars: -42, subtitle: 12, hint: 62, death: 108, total: 148, action: 180, buttons: 230 };
 
     this.add
       .rectangle(cx, cy, this.scale.width, this.scale.height, 0x000000, 0.72)
       .setScrollFactor(0)
       .setDepth(20);
     this.add
-      .text(cx, cy - 96, title, {
+      .text(cx, cy + layout.title, title, {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '40px',
+        fontSize: tight ? '24px' : compact ? '26px' : '40px',
         fontStyle: 'bold',
         color: '#ffffff',
+        align: 'center',
+        wordWrap: { width: wrap },
       })
       .setOrigin(0.5)
       .setScrollFactor(0)
       .setDepth(21);
     this.add
-      .text(cx, cy - 42, starLine, {
+      .text(cx, cy + layout.stars, starLine, {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '34px',
+        fontSize: tight ? '24px' : compact ? '28px' : '34px',
         color: '#facc15',
       })
       .setOrigin(0.5)
       .setScrollFactor(0)
       .setDepth(21);
     this.add
-      .text(cx, cy + 12, subtitle, {
+      .text(cx, cy + layout.subtitle, subtitle, {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '18px',
+        fontSize: tight ? '13px' : compact ? '14px' : '18px',
         color: '#cbd5e1',
         align: 'center',
-        wordWrap: { width: 760 },
+        wordWrap: { width: wrap },
       })
       .setOrigin(0.5, 0)
       .setScrollFactor(0)
       .setDepth(21);
     this.add
-      .text(cx, cy + 62, hint, {
+      .text(cx, cy + layout.hint, hint, {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '16px',
+        fontSize: tight ? '12px' : compact ? '13px' : '16px',
         color: '#fca5a5',
         align: 'center',
-        wordWrap: { width: 760 },
+        wordWrap: { width: wrap },
       })
       .setOrigin(0.5, 0)
       .setScrollFactor(0)
       .setDepth(21);
     if (deathLine) {
       this.add
-        .text(cx, cy + 108, deathLine, {
+        .text(cx, cy + layout.death, deathLine, {
           fontFamily: 'system-ui, sans-serif',
-          fontSize: '15px',
+          fontSize: tight ? '12px' : compact ? '13px' : '15px',
           color: '#f87171',
           align: 'center',
-          wordWrap: { width: 760 },
+          wordWrap: { width: wrap },
         })
         .setOrigin(0.5, 0)
         .setScrollFactor(0)
         .setDepth(21);
     }
     this.add
-      .text(cx, cy + 148, `Всего звёзд: ${this.totalStars}★   ·   Рекорд миссии: ${this.bestRun}₽`, {
+      .text(cx, cy + layout.total, `Всего звёзд: ${this.totalStars}★   ·   Рекорд миссии: ${this.bestRun}₽`, {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '15px',
+        fontSize: tight ? '12px' : compact ? '13px' : '15px',
         color: '#94a3b8',
+        align: 'center',
+        wordWrap: { width: wrap },
       })
       .setOrigin(0.5, 0)
       .setScrollFactor(0)
@@ -3018,27 +3301,36 @@ export class GameScene extends Phaser.Scene {
       result === 'win'
         ? 'ПРОБЕЛ — следующая миссия · R — заново · M — в магазин'
         : 'ПРОБЕЛ / R — заново · M — в магазин';
-    this.add
-      .text(cx, cy + 180, actionHint, {
-        fontFamily: 'system-ui, sans-serif',
-        fontSize: '16px',
-        fontStyle: 'bold',
-        color: result === 'win' ? '#4ade80' : '#fca5a5',
-      })
-      .setOrigin(0.5, 0)
-      .setScrollFactor(0)
-      .setDepth(21);
+    // На телефоне клавиатуры нет — вместо подсказки показываем кнопки.
+    if (!this.isTouch) {
+      this.add
+        .text(cx, cy + layout.action, actionHint, {
+          fontFamily: 'system-ui, sans-serif',
+          fontSize: tight ? '12px' : compact ? '13px' : '16px',
+          fontStyle: 'bold',
+          color: result === 'win' ? '#4ade80' : '#fca5a5',
+          align: 'center',
+          wordWrap: { width: wrap },
+        })
+        .setOrigin(0.5, 0)
+        .setScrollFactor(0)
+        .setDepth(21);
+    }
 
     // Дублируем действия кнопками: на телефоне клавиатуры нет.
     // После поражения «дальше» недоступно — только повтор миссии.
     const actions = this.add.container(0, 0).setScrollFactor(0).setDepth(22);
-    this.addOverlayButton(actions, cx - 230, cy + 230, 'ЗАНОВО', () => this.restartMission());
+    const buttonGap = narrow ? 8 : 20;
+    const buttonW = narrow ? Math.min(200, (this.scale.width - 32 - buttonGap * 2) / 3) : 210;
+    const buttonFont = narrow ? 11 : 17;
+    const buttonY = cy + layout.buttons;
+    this.addOverlayButton(actions, cx - (buttonW + buttonGap), buttonY, 'ЗАНОВО', () => this.restartMission(), buttonW, buttonFont);
     if (result === 'win') {
-      this.addOverlayButton(actions, cx, cy + 230, 'СЛЕДУЮЩАЯ', () => this.advanceMission());
+      this.addOverlayButton(actions, cx, buttonY, 'ДАЛЕЕ', () => this.advanceMission(), buttonW, buttonFont);
     } else {
-      this.addOverlayButton(actions, cx, cy + 230, 'ПОВТОРИТЬ', () => this.restartMission());
+      this.addOverlayButton(actions, cx, buttonY, 'ЕЩЁ РАЗ', () => this.restartMission(), buttonW, buttonFont);
     }
-    this.addOverlayButton(actions, cx + 230, cy + 230, 'В МАГАЗИН', () => this.openShop());
+    this.addOverlayButton(actions, cx + (buttonW + buttonGap), buttonY, 'МАГАЗИН', () => this.openShop(), buttonW, buttonFont);
   }
 
   private nextStarHint(result: 'win' | 'defeat', stars: number): string {
@@ -3306,6 +3598,11 @@ export class GameScene extends Phaser.Scene {
       this.combo = 0;
     }
 
+    if (this.touchWeaponIcon) {
+      this.touchWeaponIcon.setText(this.currentWeapon().icon);
+      this.touchWeaponLabel?.setText(this.currentWeapon().name);
+    }
+
     const reloading = this.reloadUntil > this.time.now;
     const ammoLine = reloading ? '🔫 …' : `🔫 ${this.ammo}/${this.magazineSize()}`;
     const lines = [
@@ -3326,7 +3623,7 @@ export class GameScene extends Phaser.Scene {
     if (!this.shopOpen && !this.gameOver && hintAge < 8000) {
       lines.push(
         this.isTouch
-          ? 'Стик — идти · ОГОНЬ — стрелять'
+          ? 'Стик — идти · ОГОНЬ — стрелять · 🔫 — оружие'
           : 'ПРОБЕЛ / клик — огонь · E — забрать · Q — оружие',
       );
     }

@@ -1,23 +1,33 @@
 import Phaser from 'phaser';
 import { GameScene } from './GameScene';
 
+/** Телефон/планшет: canvas растягивается ровно на доступную область. */
+function isCoarsePointer(): boolean {
+  if (new URLSearchParams(window.location.search).get('touch') === '1') return true;
+  return window.matchMedia?.('(pointer: coarse)').matches ?? false;
+}
+
 export function createGame(parent: string): Phaser.Game {
+  const touch = isCoarsePointer();
+
   const config: Phaser.Types.Core.GameConfig = {
     type: Phaser.AUTO,
     parent,
-    width: 960,
-    height: 640,
+    // На телефоне стартовый размер равен окну, дальше Phaser сам
+    // подстраивается под поворот экрана и адресную строку.
+    width: touch ? window.innerWidth : 960,
+    height: touch ? window.innerHeight : 640,
     backgroundColor: '#0f172a',
     physics: {
       default: 'arcade',
     },
-    // Джойстик + кнопка огня + кнопка действия должны жить одновременно.
+    // Джойстик + огонь + действие + смена оружия могут жить одновременно.
     input: {
-      activePointers: 3,
+      activePointers: 5,
     },
     scene: [GameScene],
     scale: {
-      mode: Phaser.Scale.FIT,
+      mode: touch ? Phaser.Scale.RESIZE : Phaser.Scale.FIT,
       autoCenter: Phaser.Scale.CENTER_BOTH,
     },
   };

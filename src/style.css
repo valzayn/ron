@@ -18,6 +18,16 @@ body,
   margin: 0;
 }
 
+/* На мобильных адресная строка меняет высоту — 100dvh не даёт
+   canvas «прыгать» и оставляет полосы по краям. */
+@supports (height: 100dvh) {
+  html,
+  body,
+  #app {
+    height: 100dvh;
+  }
+}
+
 body {
   overflow: hidden;
   overscroll-behavior: none;
@@ -72,9 +82,11 @@ canvas {
 }
 
 /* На телефоне убираем рамки и отступы — экран и так маленький. */
-@media (max-width: 720px), (max-height: 520px) {
+@media (max-width: 720px), (max-height: 520px), (pointer: coarse) {
   #app {
-    padding: 0;
+    /* Безопасные зоны выреза/чёлки: игра занимает всё, кроме них. */
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+      env(safe-area-inset-left);
   }
 
   #game {
